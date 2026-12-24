@@ -88,25 +88,26 @@ class PoolState:
 
 
 def merge_consecutive_legs(state_initial: PoolState, legs: list[AmmSwapLeg]) -> list[AmmSwapLeg]:
-    """Consolidate adjacent legs hitting the same pool/direction to save gas."""
+    """Consolidate adjacent legs hitting the same intent, pool, and direction to save gas."""
     if not legs:
         return []
-    merged_spec: list[tuple[str, str, str, str, int]] = []
+    merged_spec: list[tuple[str | None, str, str, str, str, int]] = []
     for leg in legs:
-        key = (leg.pool_id, leg.pool_type, leg.token_in, leg.token_out)
-        if merged_spec and merged_spec[-1][:4] == key:
+        key = (leg.intent_id, leg.pool_id, leg.pool_type, leg.token_in, leg.token_out)
+        if merged_spec and merged_spec[-1][:5] == key:
             prev = merged_spec[-1]
-            merged_spec[-1] = (prev[0], prev[1], prev[2], prev[3], prev[4] + leg.amount_in)
+            merged_spec[-1] = (prev[0], prev[1], prev[2], prev[3], prev[4], prev[5] + leg.amount_in)
         else:
-            merged_spec.append((leg.pool_id, leg.pool_type, leg.token_in, leg.token_out, leg.amount_in))
+            merged_spec.append((leg.intent_id, leg.pool_id, leg.pool_type, leg.token_in, leg.token_out, leg.amount_in))
 
     # Replay cleanly to get exact expected outputs
     sim = state_initial.clone()
     out_legs: list[AmmSwapLeg] = []
-    for pid, ptype, tin, tout, amt_in in merged_spec:
+    for iid, pid, ptype, tin, tout, amt_in in merged_spec:
         actual_out = sim.apply_leg_in_place(pid, ptype, tin, tout, amt_in)
         out_legs.append(
             AmmSwapLeg(
+                intent_id=iid,
                 pool_id=pid,
                 pool_type=ptype,  # type: ignore[arg-type]
                 token_in=tin,

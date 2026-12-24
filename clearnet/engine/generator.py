@@ -221,20 +221,20 @@ def generate_batch(
         for sym in TOKEN_DECIMALS
     }
 
-    # Perturbed pool depths & mild cross-venue mispricings
+    # Tighter cross-venue jitter (0.999..1.001) to mirror real arb-compressed pools
     v2_pools = [
-        _make_v2_pool("v2_weth_usdc", "WETH", "USDC", rng.uniform(220_000, 380_000), prices, 30, rng.uniform(0.997, 1.003)),
-        _make_v2_pool("v2_weth_usdt", "WETH", "USDT", rng.uniform(180_000, 320_000), prices, 30, rng.uniform(0.996, 1.004)),
-        _make_v2_pool("v2_wbtc_usdc", "WBTC", "USDC", rng.uniform(200_000, 360_000), prices, 30, rng.uniform(0.997, 1.003)),
-        _make_v2_pool("v2_wbtc_weth", "WBTC", "WETH", rng.uniform(180_000, 340_000), prices, 30, rng.uniform(0.996, 1.004)),
-        _make_v2_pool("v2_wsteth_weth", "wstETH", "WETH", rng.uniform(160_000, 300_000), prices, 30, rng.uniform(0.998, 1.002)),
+        _make_v2_pool("v2_weth_usdc", "WETH", "USDC", rng.uniform(220_000, 380_000), prices, 30, rng.uniform(0.999, 1.001)),
+        _make_v2_pool("v2_weth_usdt", "WETH", "USDT", rng.uniform(180_000, 320_000), prices, 30, rng.uniform(0.999, 1.001)),
+        _make_v2_pool("v2_wbtc_usdc", "WBTC", "USDC", rng.uniform(200_000, 360_000), prices, 30, rng.uniform(0.999, 1.001)),
+        _make_v2_pool("v2_wbtc_weth", "WBTC", "WETH", rng.uniform(180_000, 340_000), prices, 30, rng.uniform(0.999, 1.001)),
+        _make_v2_pool("v2_wsteth_weth", "wstETH", "WETH", rng.uniform(160_000, 300_000), prices, 30, rng.uniform(0.999, 1.001)),
     ]
 
     v3_pools = [
-        _make_v3_pool("v3_weth_usdc_5", "WETH", "USDC", rng.uniform(60_000, 120_000), prices, 5, rng.uniform(0.998, 1.002)),
-        _make_v3_pool("v3_weth_usdc_30", "WETH", "USDC", rng.uniform(90_000, 160_000), prices, 30, rng.uniform(0.997, 1.003)),
-        _make_v3_pool("v3_wbtc_usdc_5", "WBTC", "USDC", rng.uniform(70_000, 130_000), prices, 5, rng.uniform(0.998, 1.002)),
-        _make_v3_pool("v3_wbtc_weth_5", "WBTC", "WETH", rng.uniform(70_000, 130_000), prices, 5, rng.uniform(0.997, 1.003)),
+        _make_v3_pool("v3_weth_usdc_5", "WETH", "USDC", rng.uniform(60_000, 120_000), prices, 5, rng.uniform(0.999, 1.001)),
+        _make_v3_pool("v3_weth_usdc_30", "WETH", "USDC", rng.uniform(90_000, 160_000), prices, 30, rng.uniform(0.999, 1.001)),
+        _make_v3_pool("v3_wbtc_usdc_5", "WBTC", "USDC", rng.uniform(70_000, 130_000), prices, 5, rng.uniform(0.999, 1.001)),
+        _make_v3_pool("v3_wbtc_weth_5", "WBTC", "WETH", rng.uniform(70_000, 130_000), prices, 5, rng.uniform(0.999, 1.001)),
     ]
 
     # Curve 3pool (USDC / USDT / DAI) + rate-scaled wstETH / WETH StableSwap

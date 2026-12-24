@@ -9,7 +9,12 @@ from pydantic import BaseModel, Field
 
 from clearnet.engine.types import BatchProblem, ExecutionPlan
 from clearnet.engine.verifier import USDC_MICRO, verify_plan
-from .canonical import fingerprint_plan, verify_commitment
+from .canonical import (
+    economic_flow_vector,
+    fingerprint_plan,
+    outcome_l1_distance,
+    verify_commitment,
+)
 
 U16_MAX = 65_535
 
@@ -110,7 +115,8 @@ class IncentiveMechanism:
         baseline_net_micro = max(0, baseline_ver.net_surplus_usdc) if baseline_ver.valid else 0
 
         details: list[MinerScoreDetail] = []
-        valid_fps: list[str] = []
+        valid_indices: list[int] = []
+        outcome_vecs: dict[int, dict[str, int]] = {}
 
         # Pass 1: cryptographic, SLA, commit-reveal, and deterministic plan verification
         for sub in submissions:
@@ -217,7 +223,8 @@ class IncentiveMechanism:
             lat_mult = self._latency_multiplier(sub.commit_latency_ms)
 
             if excess_micro > 0:
-                valid_fps.append(fp)
+                valid_indices.append(len(details))
+                outcome_vecs[len(details)] = economic_flow_vector(problem, sub.reveal_plan)
 
             details.append(
                 MinerScoreDetail(
@@ -239,20 +246,44 @@ class IncentiveMechanism:
                 )
             )
 
-        # Pass 2: Sybil / duplicate-cluster super-linear penalty (1 / k**sybil_exponent)
-        # + quadratic fill-completeness multiplier so dropping intents is strictly penalized.
-        cluster_counts = Counter(valid_fps)
+        # Pass 2: Connected-component Sybil / near-duplicate clustering
+        # Two positive miners share a cluster if their pool-agnostic fingerprint matches OR
+        # their per-intent economic outcome vectors are within 1.5% relative L1 distance.
+        parent = {idx: idx for idx in valid_indices}
+
+        def find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def union(a: int, b: int) -> None:
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[rb] = ra
+
+        for pos_i in range(len(valid_indices)):
+            idx_a = valid_indices[pos_i]
+            fp_a = details[idx_a].cluster_fingerprint
+            vec_a = outcome_vecs[idx_a]
+            for pos_j in range(pos_i + 1, len(valid_indices)):
+                idx_b = valid_indices[pos_j]
+                fp_b = details[idx_b].cluster_fingerprint
+                if fp_a == fp_b or outcome_l1_distance(vec_a, outcome_vecs[idx_b]) <= 0.025:
+                    union(idx_a, idx_b)
+
+        root_counts = Counter(find(idx) for idx in valid_indices)
         total_raw = 0.0
-        for d in details:
-            if d.valid and d.excess_surplus_usdc > 0 and d.cluster_fingerprint is not None:
-                k = max(1, cluster_counts[d.cluster_fingerprint])
-                penalty = 1.0 / (k**self.sybil_exponent)
-                total_it = max(1, len(problem.intents))
-                completeness = min(1.0, d.filled_intents / total_it)
-                d.cluster_size = k
-                d.sybil_penalty = penalty
-                d.raw_score = d.excess_surplus_usdc * d.latency_multiplier * penalty * (completeness**2)
-                total_raw += d.raw_score
+        for idx in valid_indices:
+            d = details[idx]
+            k = max(1, root_counts[find(idx)])
+            penalty = 1.0 / (k**self.sybil_exponent)
+            total_it = max(1, len(problem.intents))
+            completeness = min(1.0, d.filled_intents / total_it)
+            d.cluster_size = k
+            d.sybil_penalty = penalty
+            d.raw_score = d.excess_surplus_usdc * d.latency_multiplier * penalty * (completeness**2)
+            total_raw += d.raw_score
 
         # Pass 3: Round normalization & EMA + multiplicative slash update
         for d in details:
@@ -287,7 +318,7 @@ class IncentiveMechanism:
         return {uid: (v / total if v > 0.0 else 0.0) for uid, v in sorted(self.ema_scores.items())}
 
     def u16_weights(self) -> tuple[list[int], list[int]]:
-        """Convert normalized weights to Bittensor u16 integer weight vectors."""
+        """Convert normalized weights to Bittensor u16 integer weight vectors (sum <= 65535)."""
         norm = self.normalized_weights()
         uids: list[int] = []
         weights: list[int] = []
@@ -296,4 +327,9 @@ class IncentiveMechanism:
             if w_u16 > 0:
                 uids.append(uid)
                 weights.append(min(U16_MAX, w_u16))
+        total_w = sum(weights)
+        if total_w > U16_MAX and weights:
+            excess = total_w - U16_MAX
+            max_idx = max(range(len(weights)), key=lambda i: weights[i])
+            weights[max_idx] = max(1, weights[max_idx] - excess)
         return uids, weights

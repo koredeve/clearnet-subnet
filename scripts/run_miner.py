@@ -1,4 +1,4 @@
-"""Standalone ClearNet miner server CLI backed by Bittensor v11 sr25519 hotkey."""
+"""Standalone ClearNet miner server CLI with Bittensor v11 sr25519 hotkey & bt.ServeAxon."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 
 from bittensor.wallet import Wallet
 
-from clearnet.chain.subtensor import create_ephemeral_keypair, sign_message
+from clearnet.chain.subtensor import ChainClient, create_ephemeral_keypair, sign_message
 from clearnet.network.miner_server import create_miner_app
 from clearnet.solvers.baseline import BaselineGreedySolver
 from clearnet.solvers.cow_hybrid_solver import CowRingHybridSolver
@@ -31,6 +31,10 @@ def main() -> None:
     parser.add_argument("--solver", choices=sorted(SOLVERS), default="cow_ring_hybrid")
     parser.add_argument("--wallet", default="clearnet_test_miner1", help="Bittensor coldkey wallet name")
     parser.add_argument("--hotkey", default="default", help="Bittensor hotkey name")
+    parser.add_argument("--network", default="test", help="Bittensor network (test/finney/local)")
+    parser.add_argument("--netuid", type=int, default=0, help="Subnet NetUID (required for --serve-axon)")
+    parser.add_argument("--serve-axon", action="store_true", help="Publish axon IP:port on Subtensor")
+    parser.add_argument("--external-ip", default="127.0.0.1", help="Public IPv4 announced via ServeAxon")
     parser.add_argument("--ephemeral", action="store_true", help="Use an ephemeral in-memory sr25519 keypair")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8091)
@@ -46,6 +50,19 @@ def main() -> None:
         kp = w.hotkey
         ss58 = w.hotkeypub.ss58_address
         signer = lambda msg, k=kp: sign_message(k, msg)
+
+    if args.serve_axon:
+        if args.netuid <= 0:
+            raise SystemExit("--serve-axon requires --netuid > 0")
+        chain = ChainClient(
+            network=args.network,
+            netuid=args.netuid,
+            wallet_name=args.wallet,
+            hotkey_name=args.hotkey,
+            dry_run=False,
+        )
+        axon_res = chain.serve_axon(ip=args.external_ip, port=args.port)
+        print(f"Published Axon on {args.network} NetUID {args.netuid}: {axon_res}")
 
     print(f"Starting ClearNet miner [{solver.name}] hotkey={ss58} on http://{args.host}:{args.port}")
     app = create_miner_app(solver=solver, hotkey_signer=signer, hotkey_ss58=ss58)

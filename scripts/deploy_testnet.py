@@ -17,6 +17,8 @@ sys.path.insert(0, str(ROOT))
 import bittensor as bt
 from bittensor.wallet import Wallet
 
+from clearnet.chain.subtensor import parse_metagraph_payload
+
 
 def _parse_tao(raw: Any) -> float:
     if hasattr(raw, "tao"):
@@ -68,17 +70,18 @@ def _find_netuid_from_result_or_chain(res: Any, network: str, owner_ss58: str) -
     m = re.search(r"netuid[^\d]*(\d+)", msg, re.IGNORECASE)
     if m:
         return int(m.group(1))
-    # Fallback: query subnets on-chain matching owner_ss58
+    # Fallback: scan recent subnets' metagraphs matching owner_coldkey
     try:
         subnets = _btcli_json(network, "query", "subnets")
         if isinstance(subnets, list):
-            matches = [
-                int(s["netuid"])
-                for s in subnets
-                if isinstance(s, dict) and s.get("owner") == owner_ss58 and "netuid" in s
-            ]
-            if matches:
-                return max(matches)
+            sub = bt.Subtensor(network=network)
+            for s in sorted(subnets, key=lambda x: int(x.get("netuid", 0)), reverse=True)[:15]:
+                n = s.get("netuid")
+                if n is None:
+                    continue
+                mg = sub.read("metagraph", netuid=int(n))
+                if isinstance(mg, dict) and mg.get("owner_coldkey") == owner_ss58:
+                    return int(n)
     except Exception:
         pass
     return None
@@ -87,17 +90,8 @@ def _find_netuid_from_result_or_chain(res: Any, network: str, owner_ss58: str) -
 def _registered_hotkeys(sub: bt.Subtensor, netuid: int) -> set[str]:
     try:
         mg = sub.read("metagraph", netuid=netuid)
-        if mg is None:
-            return set()
-        neurons = getattr(mg, "neurons", None)
-        if neurons is None and isinstance(mg, dict):
-            neurons = mg.get("neurons", [])
-        out: set[str] = set()
-        for n in neurons or []:
-            hk = n.get("hotkey") if isinstance(n, dict) else getattr(n, "hotkey", None)
-            if hk:
-                out.add(str(hk))
-        return out
+        neurons = parse_metagraph_payload(mg)
+        return {n.hotkey for n in neurons if n.hotkey}
     except Exception:
         return set()
 
@@ -313,6 +307,34 @@ def main() -> None:
                 }
             )
             print(f"    -> Warning: failed to register {role} hotkey {hk}: {exc}")
+
+    # 5. Ensure validator hotkey has stake/permit to submit weights
+    print(f"5/5 Checking validator stake & permit on NetUID {netuid}...")
+    try:
+        neurons_now = parse_metagraph_payload(sub.read("metagraph", netuid=netuid))
+        val_neuron = next((n for n in neurons_now if n.hotkey == val_hotkey), None)
+        if val_neuron and val_neuron.stake_tao < 0.05:
+            val_bal = _parse_tao(sub.read("balance", coldkey_ss58=val_w.coldkeypub.ss58_address))
+            if val_bal >= 0.15:
+                st_res = sub.execute(
+                    bt.AddStake(hotkey_ss58=val_hotkey, netuid=netuid, amount_tao=_parse_money(0.1)),
+                    val_w,
+                )
+                if hasattr(st_res, "raise_for_failure"):
+                    st_res.raise_for_failure()
+                tx_log["validator_stake"] = _result_record(st_res)
+                print(f"    -> Staked τ0.10 to validator hotkey {val_hotkey}")
+            else:
+                tx_log["validator_stake"] = {"status": "skipped_low_balance", "balance_tao": val_bal}
+        else:
+            tx_log["validator_stake"] = {
+                "status": "ok",
+                "stake_tao": val_neuron.stake_tao if val_neuron else 0.0,
+                "validator_permit": val_neuron.validator_permit if val_neuron else False,
+            }
+    except Exception as exc:
+        tx_log["validator_stake"] = {"status": "warning", "detail": str(exc)}
+        print(f"    -> Warning checking/staking validator: {exc}")
 
     record = {
         "deployed_at_utc": datetime.now(timezone.utc).isoformat(),

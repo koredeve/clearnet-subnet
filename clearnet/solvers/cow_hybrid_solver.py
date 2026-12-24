@@ -159,7 +159,13 @@ class CowRingHybridSolver(BaseSolver):
             cow_out = cow_out_recv[intent.intent_id]
             if rem > 0:
                 amm_out, legs, next_state = optimize_single_intent_amm(
-                    problem, state, intent.token_in, intent.token_out, rem, n_chunks=self.n_chunks
+                    problem,
+                    state,
+                    intent.token_in,
+                    intent.token_out,
+                    rem,
+                    n_chunks=self.n_chunks,
+                    intent_id=intent.intent_id,
                 )
                 total_out = cow_out + amm_out
                 if total_out < intent.min_amount_out:

@@ -46,6 +46,7 @@ def test_regression_unfunded_amm_loop_rejected():
     base_plan = BaselineGreedySolver().solve(p)
     # 1. Appending a 4 WETH leg after baseline drains WETH -> fails conservation
     bad_leg = AmmSwapLeg(
+        intent_id=base_plan.fills[0].intent_id,
         pool_id="v3_weth_usdc_30",
         pool_type="v3",
         token_in="WETH",
@@ -60,6 +61,7 @@ def test_regression_unfunded_amm_loop_rejected():
 
     # 2. Prepending a 500 WETH leg with zero user backing -> fails intermediate running-balance check
     unfunded_first = AmmSwapLeg(
+        intent_id=base_plan.fills[0].intent_id,
         pool_id="v3_weth_usdc_30",
         pool_type="v3",
         token_in="WETH",
@@ -107,8 +109,8 @@ def test_regression_fake_cow_volume_on_baseline_credits_zero():
     ]
     fake_plan = base_plan.model_copy(update={"cow_transfers": fake_cows})
     ver = verify_plan(p, fake_plan)
-    # Because baseline already routed all user inputs into AMMs, unrouted_in == 0 -> cow_volume MUST be 0!
-    assert ver.valid
+    # Conservation-bearing CowTransfers debit escrow before AMM legs -> baseline AMM legs become unfunded!
+    assert not ver.valid
     assert ver.cow_volume_usdc == 0
 
 

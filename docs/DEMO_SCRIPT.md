@@ -27,4 +27,4 @@
 
 ### [2:10 – 2:45] Bittensor v11 Integration & GTM Close
 *Visual: Show Terminal 3 (`pytest -v` 100% green + `deploy_testnet.py --dry-run` showing Bittensor v11 pre-flight table and live `τ1.0` registration cost).*  
-> "ClearNet is built natively on **Bittensor SDK v11.3.17** using real `sr25519` keys, `bt.reads.balance`, `bt.metagraph.fetch`, and `bt.SetWeights`—zero removed v9/v10 APIs. Commercially, wallets and aggregators hit our `/v1/solve` consumer gateway and share 10–20% of positive surplus above baseline—a clean path to sustainable revenue beyond emissions. That's ClearNet: permissionless, exact, adversarial-hardened clearing on Bittensor."
+> "ClearNet is built natively on **Bittensor SDK v11.3.17** using real `sr25519` keys, `subtensor.read('balance')`, `subtensor.read('metagraph')`, `bt.ServeAxon`, and `bt.SetWeights`—zero deprecated v9/v10 APIs. Commercially, wallets and aggregators hit our `/v1/solve` consumer gateway and share 10–20% of positive surplus above baseline—a clean path to sustainable revenue beyond emissions. That's ClearNet: permissionless, exact, adversarial-hardened clearing on Bittensor."

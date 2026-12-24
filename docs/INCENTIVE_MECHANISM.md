@@ -1,6 +1,6 @@
 # ClearNet Incentive Mechanism & Verification Specification
 
-ClearNet scores Bittensor miners strictly on **deterministic, zero-LLM execution-plan verification**. Every swap leg is replayed sequentially against deep-copied AMM state transitions with **intermediate running-balance funding checks** and **strict global integer conservation**.
+ClearNet scores Bittensor miners strictly on **deterministic, zero-LLM execution-plan verification**. Every swap leg is attributed to a specific filled intent, replayed sequentially against deep-copied AMM state transitions, and settled inside per-intent escrow accounts.
 
 ---
 
@@ -30,20 +30,20 @@ Both `get_D` and `get_y` iterate integer Newton-Raphson until $|y - y_{\text{pre
 
 ---
 
-## 2. Clearing-House Conservation Invariant
+## 2. Per-Intent Escrow Conservation & Closed-Cycle Prevention
 
-For every token $t$ in the batch:
-$$B_t = \sum_{u \in \text{fills}} \text{user\_in}_{u,t} + \sum_{\ell \in \text{amm\_legs}} \text{actual\_out}_{\ell,t} - \sum_{u \in \text{fills}} \text{user\_out}_{u,t} - \sum_{\ell \in \text{amm\_legs}} \text{amm\_in}_{\ell,t}$$
+Each filled intent $u$ starts with its own escrow ledger $E_u[t]$ initialized to $E_u[\text{in}_u] = \text{amount\_in\_filled}_u$:
 
-**Hard Validity Rule:**
-1. $\forall t,\; B_t \ge 0$ (zero phantom token creation; rounding dust left behind lowers the miner's own surplus).
-2. $\forall \ell,\; \text{actual\_out}_\ell \ge \text{expected\_amount\_out}_\ell$ (blocks fake quotes).
-3. Full fills require `amount_in_filled == intent.amount_in` and `amount_out_received >= intent.min_amount_out`.
-4. Partial fills (`allow_partial=True`) require exact integer cross-multiplication:
+1. **Conservation-bearing CoW Transfers:** Each `CowTransfer(u -> v, token, amt)` debits $E_u[\text{token}] \mathrel{-}= \text{amt}$ and credits $E_v[\text{token}] \mathrel{+}= \text{amt}$ (rejected if $E_u[\text{token}] < \text{amt}$).
+2. **Per-Intent AMM Attribution & Cycle Ban:** Every `AmmSwapLeg` must specify a valid `intent_id` $u$:
+   - Must have sufficient escrow funding $E_u[\text{token\_in}] \ge \Delta_{\text{in}}$.
+   - Rejects closed/reverse cycles (`leg.token_out == intent.token_in` or `leg.token_in == intent.token_out`), blocking zero-skill baseline-wrapping loop arbitrage.
+   - Replays sequentially against shared mutable pools (`actual_out >= expected_amount_out`), updating $E_u$ in-place.
+3. **Per-Intent Settlement:** After all legs, $E_u[\text{out}_u] \ge \text{amount\_out\_received}_u$ and $\forall t,\; E_u[t] \ge 0$.
+4. **Full vs. Partial Fills:** Full fills require `amount_in_filled == intent.amount_in` and `amount_out_received >= intent.min_amount_out`. Partial fills require exact integer cross-multiplication:
    $$\text{amount\_out\_received} \cdot \text{intent.amount\_in} \ge \text{intent.min\_amount\_out} \cdot \text{amount\_in\_filled}$$
-5. **Non-empty fills & intermediate funding:** Empty plans are rejected. Every `AmmSwapLeg` must be funded by the running balance of `user_in + prior amm_out` (`running_balance[leg.token_in] >= leg.amount_in`), blocking unfunded flash-loops.
-6. **Truthful CoW volume:** Credited CoW volume per token is strictly capped at unrouted peer-to-peer flow: `min(max(0, user_in[t] - amm_in[t]), max(0, user_out[t] - amm_out[t]))`, so attaching fake `cow_transfers` to an AMM-routed baseline credits `$0.00`.
-7. **Trust-boundary checks:** Non-positive oracle prices and negative gas prices are rejected.
+5. **Non-empty fills & Trust-Boundary Checks:** Empty plans, non-positive oracle prices, and negative gas prices are rejected.
+6. **Truthful CoW volume:** Credited CoW volume per token is strictly capped at unrouted peer-to-peer flow: `min(max(0, user_in[t] - amm_in[t]), max(0, user_out[t] - amm_out[t]))`, so attaching fake `cow_transfers` to an AMM-routed plan fails conservation or credits `$0.00`.
 
 ---
 
@@ -62,10 +62,10 @@ $$S_{\text{net}} = \sum_{u} \text{val}_{\text{USDC}}(\text{out}_u - \text{min\_o
 
 1. **Baseline Floor & Completeness Multiplier:** Validator runs its built-in single-hop sequential `BaselineGreedySolver` and clamps $S_{\text{base}} = \max(0, S_{\text{base,raw}})$. Excess surplus is $E_i = \max(0, S_{\text{net},i} - S_{\text{base}})$. Raw score is multiplied by quadratic fill completeness $(|\text{fills}_i| / |\text{intents}|)^2$ so dropping intents is strongly penalized.
 2. **Latency Taper:** $L_i = 1.0$ for commit latency $\le 1500\text{ ms}$, tapering linearly to $0.5$ at $5000\text{ ms}$. (Commit latency only; reveal must satisfy the SLA timeout.)
-3. **Super-Linear Sybil Copy Penalty:** Every valid plan with $E_i > 0$ is mapped to an **economic-flow fingerprint** aggregating `(pool_id, token_in, token_out)` flows and quantized `fills` to 2 significant digits (`cow_transfers` decomposition is excluded so cosmetic CoW jitter cannot evade clustering). If $k$ miners share a fingerprint, each receives penalty $P(k) = 1 / k^{1.5}$:
+3. **Super-Linear Sybil Copy Penalty (Pool-Agnostic + L1 Outcome Clustering):** Every valid plan with $E_i > 0$ is clustered via connected components. Two miners share a cluster if EITHER their **pool-agnostic economic fingerprint** matches (aggregating AMM flow by `(token_in, token_out)` and omitting `pool_id` and `cow_transfers`), OR their **per-intent USDC payout vectors** are within `1.5%` relative L1 distance (`outcome_l1_distance <= 0.015`). Thus splitting 1–5% across alternate pools or tweaking CoW amounts still keeps all copies in the same cluster of size $k$, where each receives penalty $P(k) = 1 / k^{1.5}$:
    - Against any unique honest competitor, cloning one plan across $k$ UIDs reduces total combined pre-normalization score to $k / k^{1.5} = 1 / \sqrt{k} < 1$ (e.g. `k=4` yields `0.50x`).
    - *Note:* If every positive-scoring miner submits the same plan, post-penalty normalization still distributes `100%` across that cluster; full Sybil defense on mainnet pairs this with stake-weighted coldkey diversity.
 4. **Rolling EMA with Multiplicative Slash:**
    - Honest round: $\text{EMA}_i^{(t)} = (1 - \alpha)\,\text{EMA}_i^{(t-1)} + \alpha \cdot \hat{r}_i^{(t)}$ ($\alpha = 0.25$)
    - Slashed round (`invalid_sig`, `commit_mismatch`, `invalid_plan`, timeout): $\text{EMA}_i^{(t)} = (1 - \lambda)\,\text{EMA}_i^{(t-1)}$ ($\lambda = 0.35$)
-5. **On-Chain Normalization:** Final Bittensor weights are L1-normalized ($\sum w_i = 1.0$) and quantized to `u16` via `bt.SetWeights`.
+5. **On-Chain Normalization:** Final Bittensor weights are L1-normalized ($\sum w_i = 1.0$) and quantized to `u16` (`sum <= 65535`) via `bt.SetWeights`.

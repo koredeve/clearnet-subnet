@@ -109,6 +109,7 @@ class CowTransfer(BaseModel):
 
 
 class AmmSwapLeg(BaseModel):
+    intent_id: str | None = None
     pool_id: str
     pool_type: Literal["v2", "v3", "curve"]
     token_in: str

@@ -57,6 +57,7 @@ class DoubleSpendPoolSolver(BaseSolver):
             # Claims the unmutated top-of-book quote for every intent!
             legs.append(
                 AmmSwapLeg(
+                    intent_id=intent.intent_id,
                     pool_id=pid,
                     pool_type=ptype,  # type: ignore[arg-type]
                     token_in=intent.token_in,

@@ -1,4 +1,4 @@
-"""Deterministic clearing-house execution plan verifier (zero-LLM, exact integer conservation)."""
+"""Deterministic per-intent clearing-house execution verifier (strict attribution & conservation)."""
 
 from __future__ import annotations
 
@@ -27,23 +27,21 @@ def raw_to_usdc_micro(amount_raw: int, decimals: int, price_usdc: float) -> int:
 
 
 def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResult:
-    """Verify an ExecutionPlan against a BatchProblem with exact conservation invariants.
+    """Verify an ExecutionPlan against a BatchProblem with strict per-intent conservation.
 
     Rules enforced:
-    1. round_id must match problem.round_id.
-    2. No duplicate intent fills; all referenced intent IDs must exist.
-    3. Fill constraints:
-       - allow_partial=False: exact full fill (amount_in_filled == intent.amount_in) and
-         amount_out_received >= intent.min_amount_out.
-       - allow_partial=True: 0 < amount_in_filled <= intent.amount_in and exact integer
-         cross-multiplied limit price:
-         amount_out_received * intent.amount_in >= intent.min_amount_out * amount_in_filled.
-    4. Every AmmSwapLeg replays sequentially against deep-copied mutable pools;
-       actual_out must be >= leg.expected_amount_out (prevents fake-quote inflation).
-    5. Global clearing-house conservation invariant: for EVERY token t,
-       sum(user_in[t]) + sum(amm_out[t]) - sum(user_out[t]) - sum(amm_in[t]) >= 0.
-    6. CowTransfers must reference filled intents and valid tokens; attributed CoW volume
-       is capped by actual peer-to-peer matched token flow (cannot fabricate CoW credits).
+    1. round_id must match; fills must be non-empty; oracle & gas prices must be valid.
+    2. No duplicate intent fills; every intent fill obeys exact integer limit-price math.
+    3. Conservation-bearing CoW transfers: each transfer debits sender's per-intent balance
+       and credits recipient's per-intent balance before AMM routing.
+    4. Strict per-intent AMM attribution & cycle prevention:
+       - Every AmmSwapLeg must carry a valid filled intent_id.
+       - The intent's own per-intent ledger must hold >= leg.amount_in of leg.token_in.
+       - Rejects closed cycles (leg.token_out == intent.token_in or leg.token_in == intent.token_out).
+       - Sequential pool replay blocks double-spending top-of-book ticks or reserves.
+    5. Per-intent settlement: each filled intent's ledger balance of intent.token_out must
+       be >= fill.amount_out_received (no cross-intent cycle profit siphoning).
+    6. Truthful CoW volume: credited CoW volume equals verified unrouted P2P flow.
     """
     total_intents = len(problem.intents)
 
@@ -82,17 +80,15 @@ def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResul
     v3_map = {p.pool_id: p.model_copy(deep=True) for p in problem.v3_pools}
     curve_map = {p.pool_id: p.model_copy(deep=True) for p in problem.curve_pools}
 
-    clearing_balance: dict[str, int] = defaultdict(int)
-    running_balance: dict[str, int] = defaultdict(int)
+    intent_bal: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     user_in_by_token: dict[str, int] = defaultdict(int)
     user_out_by_token: dict[str, int] = defaultdict(int)
     amm_in_by_token: dict[str, int] = defaultdict(int)
     amm_out_by_token: dict[str, int] = defaultdict(int)
 
     seen_intents: set[str] = set()
+    fill_map = {}
     gross_surplus_usdc = 0
-    fill_in_by_intent_token: dict[tuple[str, str], int] = {}
-    fill_out_by_intent_token: dict[tuple[str, str], int] = {}
 
     for fill in plan.fills:
         if fill.intent_id in seen_intents:
@@ -109,6 +105,7 @@ def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResul
                 total_intents=total_intents,
             )
         seen_intents.add(fill.intent_id)
+        fill_map[fill.intent_id] = fill
 
         if fill.amount_in_filled <= 0 or fill.amount_out_received < 0:
             return VerificationResult(
@@ -149,21 +146,51 @@ def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResul
                 )
             min_required_out = (intent.min_amount_out * fill.amount_in_filled + intent.amount_in - 1) // intent.amount_in
 
-        # User supplies token_in to clearing house and receives token_out
-        clearing_balance[intent.token_in] += fill.amount_in_filled
-        running_balance[intent.token_in] += fill.amount_in_filled
-        clearing_balance[intent.token_out] -= fill.amount_out_received
+        # Seed per-intent escrow with user's supplied input
+        intent_bal[fill.intent_id][intent.token_in] += fill.amount_in_filled
         user_in_by_token[intent.token_in] += fill.amount_in_filled
         user_out_by_token[intent.token_out] += fill.amount_out_received
-        fill_in_by_intent_token[(fill.intent_id, intent.token_in)] = fill.amount_in_filled
-        fill_out_by_intent_token[(fill.intent_id, intent.token_out)] = fill.amount_out_received
 
         out_tok = problem.tokens[intent.token_out]
         surplus_raw = fill.amount_out_received - min_required_out
         if surplus_raw > 0:
             gross_surplus_usdc += raw_to_usdc_micro(surplus_raw, out_tok.decimals, out_tok.price_usdc)
 
-    # Sequential replay of AMM legs against mutated pool copies with strict intermediate funding
+    # Apply conservation-bearing CoW transfers between per-intent ledgers
+    cow_raw_by_token: dict[str, int] = defaultdict(int)
+    for idx, tr in enumerate(plan.cow_transfers):
+        if tr.from_intent_id == tr.to_intent_id:
+            return VerificationResult(
+                valid=False,
+                reason=f"cow_transfer[{idx}] self-transfer disallowed",
+                total_intents=total_intents,
+            )
+        if tr.from_intent_id not in seen_intents or tr.to_intent_id not in seen_intents:
+            return VerificationResult(
+                valid=False,
+                reason=f"cow_transfer[{idx}] references unfilled intent",
+                total_intents=total_intents,
+            )
+        if tr.token not in problem.tokens:
+            return VerificationResult(
+                valid=False,
+                reason=f"cow_transfer[{idx}] unknown token {tr.token}",
+                total_intents=total_intents,
+            )
+        if intent_bal[tr.from_intent_id][tr.token] < tr.amount:
+            return VerificationResult(
+                valid=False,
+                reason=(
+                    f"cow_transfer[{idx}] conservation deficit on {tr.from_intent_id} "
+                    f"for {tr.token}: have {intent_bal[tr.from_intent_id][tr.token]} < {tr.amount}"
+                ),
+                total_intents=total_intents,
+            )
+        intent_bal[tr.from_intent_id][tr.token] -= tr.amount
+        intent_bal[tr.to_intent_id][tr.token] += tr.amount
+        cow_raw_by_token[tr.token] += tr.amount
+
+    # Replay AMM legs sequentially against shared pools & per-intent escrow
     amm_counts = {"v2": 0, "v3": 0, "curve": 0}
     amm_volume_usdc = 0
     for idx, leg in enumerate(plan.amm_legs):
@@ -173,12 +200,25 @@ def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResul
                 reason=f"unknown token in amm_leg[{idx}]",
                 total_intents=total_intents,
             )
-        if running_balance[leg.token_in] < leg.amount_in:
+        if not leg.intent_id or leg.intent_id not in seen_intents:
+            return VerificationResult(
+                valid=False,
+                reason=f"amm_leg[{idx}] missing or unfilled intent_id",
+                total_intents=total_intents,
+            )
+        intent = intent_map[leg.intent_id]
+        if leg.token_out == intent.token_in or leg.token_in == intent.token_out:
+            return VerificationResult(
+                valid=False,
+                reason=f"amm_leg[{idx}] closed cycle / reverse leg on {leg.intent_id} ({leg.token_in}->{leg.token_out})",
+                total_intents=total_intents,
+            )
+        if intent_bal[leg.intent_id][leg.token_in] < leg.amount_in:
             return VerificationResult(
                 valid=False,
                 reason=(
-                    f"amm_leg[{idx}] unfunded {leg.token_in}: "
-                    f"have {running_balance[leg.token_in]} < need {leg.amount_in}"
+                    f"amm_leg[{idx}] unfunded {leg.token_in} on {leg.intent_id}: "
+                    f"have {intent_bal[leg.intent_id][leg.token_in]} < need {leg.amount_in}"
                 ),
                 total_intents=total_intents,
             )
@@ -201,10 +241,8 @@ def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResul
                 total_intents=total_intents,
             )
 
-        running_balance[leg.token_in] -= leg.amount_in
-        running_balance[leg.token_out] += actual_out
-        clearing_balance[leg.token_in] -= leg.amount_in
-        clearing_balance[leg.token_out] += actual_out
+        intent_bal[leg.intent_id][leg.token_in] -= leg.amount_in
+        intent_bal[leg.intent_id][leg.token_out] += actual_out
         amm_in_by_token[leg.token_in] += leg.amount_in
         amm_out_by_token[leg.token_out] += actual_out
         amm_counts[leg.pool_type] += 1
@@ -212,64 +250,34 @@ def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResul
         in_tok = problem.tokens[leg.token_in]
         amm_volume_usdc += raw_to_usdc_micro(leg.amount_in, in_tok.decimals, in_tok.price_usdc)
 
-    # Strict exact integer conservation check for every token
+    # Settle each intent's payout from its own ledger & sum remaining dust
     dust_usdc = 0
-    for token, bal in clearing_balance.items():
-        if bal < 0:
+    for iid in seen_intents:
+        intent = intent_map[iid]
+        fill = fill_map[iid]
+        avail_out = intent_bal[iid][intent.token_out]
+        if avail_out < fill.amount_out_received:
             return VerificationResult(
                 valid=False,
-                reason=f"conservation violated for {token}: deficit {-bal}",
+                reason=(
+                    f"conservation violated for {iid} ({intent.token_out}): "
+                    f"deficit {fill.amount_out_received - avail_out}"
+                ),
                 total_intents=total_intents,
             )
-        if bal > 0 and token in problem.tokens:
-            tok = problem.tokens[token]
-            dust_usdc += raw_to_usdc_micro(bal, tok.decimals, tok.price_usdc)
+        intent_bal[iid][intent.token_out] -= fill.amount_out_received
+        for tok_sym, rem in intent_bal[iid].items():
+            if rem < 0:
+                return VerificationResult(
+                    valid=False,
+                    reason=f"conservation violated for {tok_sym} on {iid}: deficit {-rem}",
+                    total_intents=total_intents,
+                )
+            if rem > 0 and tok_sym in problem.tokens:
+                tok = problem.tokens[tok_sym]
+                dust_usdc += raw_to_usdc_micro(rem, tok.decimals, tok.price_usdc)
 
-    # Validate CoW transfers (must reference filled intents & not exceed real matched flow)
-    cow_sent: dict[tuple[str, str], int] = defaultdict(int)
-    cow_recv: dict[tuple[str, str], int] = defaultdict(int)
-    cow_raw_by_token: dict[str, int] = defaultdict(int)
-    for idx, tr in enumerate(plan.cow_transfers):
-        if tr.from_intent_id == tr.to_intent_id:
-            return VerificationResult(
-                valid=False,
-                reason=f"cow_transfer[{idx}] self-transfer disallowed",
-                total_intents=total_intents,
-            )
-        if tr.from_intent_id not in seen_intents or tr.to_intent_id not in seen_intents:
-            return VerificationResult(
-                valid=False,
-                reason=f"cow_transfer[{idx}] references unfilled intent",
-                total_intents=total_intents,
-            )
-        if tr.token not in problem.tokens:
-            return VerificationResult(
-                valid=False,
-                reason=f"cow_transfer[{idx}] unknown token {tr.token}",
-                total_intents=total_intents,
-            )
-        cow_sent[(tr.from_intent_id, tr.token)] += tr.amount
-        cow_recv[(tr.to_intent_id, tr.token)] += tr.amount
-        cow_raw_by_token[tr.token] += tr.amount
-
-    for key, sent in cow_sent.items():
-        avail = fill_in_by_intent_token.get(key, 0)
-        if sent > avail:
-            return VerificationResult(
-                valid=False,
-                reason=f"cow_transfer exceeds supplied input for intent/token {key}",
-                total_intents=total_intents,
-            )
-    for key, recv in cow_recv.items():
-        avail = fill_out_by_intent_token.get(key, 0)
-        if recv > avail:
-            return VerificationResult(
-                valid=False,
-                reason=f"cow_transfer exceeds received output for intent/token {key}",
-                total_intents=total_intents,
-            )
-
-    # Truthful CoW volume: only token flow that bypassed AMM pools in BOTH directions counts as P2P CoW
+    # Truthful CoW volume: only token flow bypassing AMMs in both directions
     cow_volume_usdc = 0
     for token, claimed_raw in cow_raw_by_token.items():
         unrouted_in = max(0, user_in_by_token[token] - amm_in_by_token[token])

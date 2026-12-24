@@ -69,13 +69,19 @@ def _try_route_on_copy(state: PoolState, route: CandidateRoute, amount_in: int) 
     return cur
 
 
-def _apply_route_in_place(state: PoolState, route: CandidateRoute, amount_in: int) -> tuple[int, list[AmmSwapLeg]]:
+def _apply_route_in_place(
+    state: PoolState,
+    route: CandidateRoute,
+    amount_in: int,
+    intent_id: str | None = None,
+) -> tuple[int, list[AmmSwapLeg]]:
     cur = amount_in
     legs: list[AmmSwapLeg] = []
     for pid, ptype, tin, tout in route.hops:
         out = state.apply_leg_in_place(pid, ptype, tin, tout, cur)
         legs.append(
             AmmSwapLeg(
+                intent_id=intent_id,
                 pool_id=pid,
                 pool_type=ptype,  # type: ignore[arg-type]
                 token_in=tin,
@@ -100,6 +106,7 @@ def optimize_single_intent_amm(
     token_out: str,
     amount_in: int,
     n_chunks: int = 12,
+    intent_id: str | None = None,
 ) -> tuple[int, list[AmmSwapLeg], PoolState]:
     """Find best gas-aware AMM execution (single route vs water-filled split) for one amount."""
     if amount_in <= 0:
@@ -120,7 +127,7 @@ def optimize_single_intent_amm(
     for route in routes:
         tmp = state.clone()
         try:
-            out, legs = _apply_route_in_place(tmp, route, amount_in)
+            out, legs = _apply_route_in_place(tmp, route, amount_in, intent_id=intent_id)
         except AmmError:
             continue
         val_usdc = raw_to_usdc_micro(out, out_tok.decimals, out_tok.price_usdc)
@@ -192,7 +199,7 @@ def optimize_single_intent_amm(
                 for r, r_amt in chunk_alloc.items():
                     if r_amt <= 0:
                         continue
-                    out_r, legs_r = _apply_route_in_place(replay_state, r, r_amt)
+                    out_r, legs_r = _apply_route_in_place(replay_state, r, r_amt, intent_id=intent_id)
                     split_out += out_r
                     split_legs.extend(legs_r)
                 split_legs = merge_consecutive_legs(state, split_legs)
@@ -237,7 +244,13 @@ class MultiPoolSplitSolver(BaseSolver):
 
         for intent in ordered_intents:
             out_amt, legs, next_state = optimize_single_intent_amm(
-                problem, state, intent.token_in, intent.token_out, intent.amount_in, n_chunks=self.n_chunks
+                problem,
+                state,
+                intent.token_in,
+                intent.token_out,
+                intent.amount_in,
+                n_chunks=self.n_chunks,
+                intent_id=intent.intent_id,
             )
             if not legs or out_amt < intent.min_amount_out:
                 continue

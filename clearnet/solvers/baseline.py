@@ -36,6 +36,7 @@ class BaselineGreedySolver(BaseSolver):
             actual_out = state.apply_leg_in_place(pid, ptype, intent.token_in, intent.token_out, intent.amount_in)
             legs.append(
                 AmmSwapLeg(
+                    intent_id=intent.intent_id,
                     pool_id=pid,
                     pool_type=ptype,  # type: ignore[arg-type]
                     token_in=intent.token_in,

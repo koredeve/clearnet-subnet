@@ -1,4 +1,4 @@
-"""Standalone ClearNet validator CLI driving live HTTP miners and Bittensor v11 SetWeights."""
+"""Permissionless ClearNet validator CLI: metagraph discovery, chain-anchored epochs & safe SetWeights."""
 
 from __future__ import annotations
 
@@ -29,27 +29,50 @@ def parse_miners(spec: str) -> list[MinerEndpoint]:
     return endpoints
 
 
+def discover_miners_from_metagraph(chain: ChainClient) -> list[MinerEndpoint]:
+    """Permissionlessly discover active miners with published Axon IP:port from live metagraph."""
+    own_hk = ""
+    try:
+        own_hk = chain.wallet.hotkeypub.ss58_address
+    except Exception:
+        pass
+    neurons = chain.get_metagraph_neurons()
+    endpoints: list[MinerEndpoint] = []
+    for n in neurons:
+        if n.hotkey == own_hk:
+            continue
+        if not n.axon_ip or n.axon_port <= 0:
+            continue
+        url = f"http://{n.axon_ip}:{n.axon_port}"
+        endpoints.append(
+            MinerEndpoint(
+                uid=n.uid,
+                hotkey=n.hotkey,
+                name=f"uid_{n.uid}",
+                base_url=url,
+            )
+        )
+    return endpoints
+
+
 async def main() -> None:
     parser = argparse.ArgumentParser(description="Run the ClearNet validator round loop.")
     parser.add_argument(
         "--miners",
-        required=True,
-        help="Comma-separated uid:hotkey:name:url list",
+        default="",
+        help="Optional explicit uid:hotkey:name:url list (if omitted and --netuid > 0, auto-discovers via metagraph)",
     )
     parser.add_argument("--rounds", type=int, default=10, help="Number of rounds (0 = run continuously)")
-    parser.add_argument("--interval", type=float, default=12.0, help="Seconds between rounds")
+    parser.add_argument("--interval", type=float, default=24.0, help="Seconds between rounds")
+    parser.add_argument("--epoch-blocks", type=int, default=10, help="Blocks per chain-anchored round")
     parser.add_argument("--network", default="test", help="Bittensor network (test/finney/local)")
-    parser.add_argument("--netuid", type=int, default=0, help="Subnet NetUID (0 = dry-run)")
+    parser.add_argument("--netuid", type=int, default=0, help="Subnet NetUID (0 = offline/dry-run)")
     parser.add_argument("--wallet", default="clearnet_test_validator")
     parser.add_argument("--hotkey", default="default")
     parser.add_argument("--live-weights", action="store_true", help="Submit real SetWeights extrinsics on-chain")
     parser.add_argument("--telemetry", default="data/rounds.jsonl")
     parser.add_argument("--base-seed", type=int, default=2026_1224)
     args = parser.parse_args()
-
-    miners = parse_miners(args.miners)
-    if not miners:
-        raise SystemExit("No miners configured.")
 
     dry_run = (not args.live_weights) or args.netuid <= 0
     chain = ChainClient(
@@ -59,6 +82,18 @@ async def main() -> None:
         hotkey_name=args.hotkey,
         dry_run=dry_run,
     )
+
+    if args.miners.strip():
+        miners = parse_miners(args.miners)
+    elif args.netuid > 0:
+        miners = discover_miners_from_metagraph(chain)
+        print(f"Auto-discovered {len(miners)} axon-serving miners from {args.network} NetUID {args.netuid}")
+    else:
+        miners = []
+
+    if not miners:
+        raise SystemExit("No miners found (pass --miners or register miners with --serve-axon on --netuid).")
+
     validator = ValidatorEngine(
         miners=miners,
         chain_client=chain,
@@ -72,18 +107,33 @@ async def main() -> None:
     )
 
     idx = 0
+    last_epoch_blk = -1
     while args.rounds == 0 or idx < args.rounds:
         idx += 1
+        if args.netuid > 0:
+            round_id, seed, epoch_blk = chain.get_epoch_seed(epoch_length_blocks=args.epoch_blocks)
+            if epoch_blk == last_epoch_blk:
+                round_id = f"{round_id}_r{idx}"
+            last_epoch_blk = epoch_blk
+            block_ref = epoch_blk
+        else:
+            round_id = f"round_{idx:03d}"
+            seed = args.base_seed + idx * 7919
+            block_ref = 0
+
         problem = generate_batch(
-            round_id=f"round_{idx:03d}",
-            seed=args.base_seed + idx * 7919,
+            round_id=round_id,
+            seed=seed,
             live_prices=prices,
+            block_ref=block_ref,
         )
         res = await validator.run_round(problem, submit_weights=True)
+        c_sub = res.chain_submit
         print(
             f"[{res.round_id}] baseline=${res.baseline_surplus_usdc:,.2f} "
             f"weights={res.scoring.weights} "
-            f"chain_submitted={res.chain_submit.submitted if res.chain_submit else False}"
+            f"chain_submitted={c_sub.submitted if c_sub else False} "
+            f"detail={c_sub.detail if c_sub else ''}"
         )
         if args.rounds == 0 or idx < args.rounds:
             await asyncio.sleep(args.interval)

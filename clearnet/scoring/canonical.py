@@ -1,11 +1,12 @@
-"""Deterministic canonical serialization, commitment hashing, and Sybil fingerprinting."""
+"""Deterministic canonical serialization, commitment hashing, and pool-agnostic Sybil clustering."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 
-from clearnet.engine.types import ExecutionPlan
+from clearnet.engine.types import BatchProblem, ExecutionPlan
+from clearnet.engine.verifier import raw_to_usdc_micro
 
 
 def canonicalize_plan(plan: ExecutionPlan) -> bytes:
@@ -36,6 +37,7 @@ def canonicalize_plan(plan: ExecutionPlan) -> bytes:
     # AMM leg order matters for sequential pool mutation, so preserve order.
     amm_legs = [
         {
+            "intent_id": leg.intent_id,
             "pool_id": leg.pool_id,
             "pool_type": leg.pool_type,
             "token_in": leg.token_in,
@@ -89,7 +91,7 @@ def verify_commitment(
 
 
 def _quantize_int(val: int, bucket_bps: int = 100) -> int:
-    """Quantize positive integers to 2 significant digits (~1-10% width) to defeat jitter-copying."""
+    """Quantize positive integers to 2 significant digits (~1-10% width)."""
     if val <= 0:
         return 0
     _ = bucket_bps
@@ -101,23 +103,23 @@ def _quantize_int(val: int, bucket_bps: int = 100) -> int:
 
 
 def fingerprint_plan(plan: ExecutionPlan, bucket_bps: int = 100) -> str:
-    """Compute an economic-flow fingerprint immune to cosmetic CoW transfer jitter or leg reordering.
+    """Compute a pool-agnostic economic-flow fingerprint.
 
-    Excludes cow_transfers entirely because CoW transfer decomposition does not alter
-    clearing-house balances, surplus, or gas beyond count — preventing Sybil evasion.
+    Aggregates AMM flow by (token_in, token_out) — intentionally omitting pool_id and
+    cow_transfers so splitting 1-5% of a leg across pools or tweaking CoW transfers
+    produces the exact same fingerprint.
     """
     fills_sig = sorted(
-        (f.intent_id, _quantize_int(f.amount_in_filled, bucket_bps))
+        (f.intent_id, _quantize_int(f.amount_in_filled, bucket_bps), _quantize_int(f.amount_out_received, bucket_bps))
         for f in plan.fills
     )
-    # Aggregate AMM flow per (pool_id, token_in, token_out) so leg reordering cannot evade detection
-    amm_agg: dict[tuple[str, str, str], int] = {}
+    amm_pair_agg: dict[tuple[str, str], int] = {}
     for leg in plan.amm_legs:
-        key = (leg.pool_id, leg.token_in, leg.token_out)
-        amm_agg[key] = amm_agg.get(key, 0) + leg.amount_in
+        key = (leg.token_in, leg.token_out)
+        amm_pair_agg[key] = amm_pair_agg.get(key, 0) + leg.amount_in
     amm_sig = sorted(
-        (k[0], k[1], k[2], _quantize_int(v, bucket_bps))
-        for k, v in amm_agg.items()
+        (k[0], k[1], _quantize_int(v, bucket_bps))
+        for k, v in amm_pair_agg.items()
     )
     blob = json.dumps(
         {"f": fills_sig, "a": amm_sig},
@@ -125,3 +127,47 @@ def fingerprint_plan(plan: ExecutionPlan, bucket_bps: int = 100) -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()[:24]
+
+
+def economic_flow_vector(problem: BatchProblem, plan: ExecutionPlan) -> dict[str, int]:
+    """Pool-agnostic economic flow vector in integer USDC micro-units per (token_in, token_out) pair.
+
+    Captures:
+    - Net AMM flow per directed token pair (pool_id-independent -> catches V3<->V2 pool splits!)
+    - Net surplus per intent above min_amount_out
+    Never collapses distinct CoW-netting vs pure-AMM solvers together.
+    """
+    vec: dict[str, int] = {}
+    for leg in plan.amm_legs:
+        tok = problem.tokens.get(leg.token_in)
+        if tok is None:
+            continue
+        key = f"amm:{leg.token_in}->{leg.token_out}"
+        vec[key] = vec.get(key, 0) + raw_to_usdc_micro(leg.amount_in, tok.decimals, tok.price_usdc)
+
+    intent_map = {it.intent_id: it for it in problem.intents}
+    for f in plan.fills:
+        it = intent_map.get(f.intent_id)
+        if it is None:
+            continue
+        tok = problem.tokens[it.token_out]
+        min_req = (
+            it.min_amount_out
+            if not it.allow_partial
+            else (it.min_amount_out * f.amount_in_filled + it.amount_in - 1) // it.amount_in
+        )
+        surplus = max(0, f.amount_out_received - min_req)
+        vec[f"sur:{f.intent_id}"] = raw_to_usdc_micro(surplus, tok.decimals, tok.price_usdc)
+    return vec
+
+
+def outcome_l1_distance(vec_a: dict[str, int], vec_b: dict[str, int]) -> float:
+    """Relative L1 distance between two economic flow/surplus vectors."""
+    keys = set(vec_a) | set(vec_b)
+    if not keys:
+        return 0.0
+    diff = sum(abs(vec_a.get(k, 0) - vec_b.get(k, 0)) for k in keys)
+    denom = sum(max(vec_a.get(k, 0), vec_b.get(k, 0)) for k in keys)
+    if denom <= 0:
+        return 0.0
+    return diff / denom
