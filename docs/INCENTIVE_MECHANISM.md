@@ -1,6 +1,6 @@
 # ClearNet Incentive Mechanism & Verification Specification
 
-ClearNet scores Bittensor miners strictly on **deterministic, zero-LLM execution-plan verification**. Every swap leg is replayed sequentially against exact AMM state transitions, and every token must conserve globally in integer base units.
+ClearNet scores Bittensor miners strictly on **deterministic, zero-LLM execution-plan verification**. Every swap leg is replayed sequentially against deep-copied AMM state transitions with **intermediate running-balance funding checks** and **strict global integer conservation**.
 
 ---
 
@@ -15,17 +15,18 @@ $$\Delta_{\text{out}} = \left\lfloor \frac{\Delta_{\text{in,eff}} \cdot R_{\text
 Pool reserves update immediately: $R_{\text{in}} \leftarrow R_{\text{in}} + \Delta_{\text{in}}$, $R_{\text{out}} \leftarrow R_{\text{out}} - \Delta_{\text{out}}$.
 
 ### Uniswap V3 Multi-Tick (High-Precision Decimal, Floor-Rounded)
-Using `Decimal(prec=60)` inside `localcontext()`:
+Using `Decimal(prec=60)` inside `localcontext()` (note: high-precision approximation of per-step Q64.96 math, floor-rounded once per leg to raw integer base units):
 - Input fee deducted upfront: $\Delta_{\text{in,eff}} = \Delta_{\text{in}} \cdot (10000 - f) / 10000$.
 - Within each active tick range $[\sqrt{P_a}, \sqrt{P_b}]$ with liquidity $L$:
   - `zero_for_one` ($\sqrt{P}$ decreases): $\Delta x = L \cdot \left(\frac{1}{\sqrt{P_a}} - \frac{1}{\sqrt{P}}\right)$, $\Delta y = L \cdot (\sqrt{P} - \sqrt{P_a})$.
   - `one_for_zero` ($\sqrt{P}$ increases): $\Delta y = L \cdot (\sqrt{P_b} - \sqrt{P})$, $\Delta x = L \cdot \left(\frac{1}{\sqrt{P}} - \frac{1}{\sqrt{P_b}}\right)$.
-- Output is floor-rounded to raw integer base units (`ROUND_FLOOR`). Exhausting all tick liquidity raises `AmmError`.
+- `current_tick` is recomputed directly from updated `cur_sqrt` after every swap. Exhausting all tick liquidity raises `AmmError`.
 
-### Curve StableSwap (Exact Integer Newton-Raphson)
-Balances are normalized to 18-decimal precision using $m_k = 10^{18 - d_k}$ before solving:
+### Curve StableSwap (Exact Integer Newton-Raphson + Rate Scaling)
+Balances are normalized to 18-decimal precision using $m_k = 10^{18 - d_k}$ **and** optional `1e18`-scaled exchange rates $r_k$ (required for LST pools such as `wstETH/WETH`):
+$$x_k = \left\lfloor \frac{b_k \cdot m_k \cdot r_k}{10^{18}} \right\rfloor$$
 $$A n^n \sum_{k=1}^n x_k + D = A D n^n + \frac{D^{n+1}}{n^n \prod_{k=1}^n x_k}$$
-Both `get_D` and `get_y` iterate integer Newton-Raphson until $|y - y_{\text{prev}}| \le 1$ (max 255 iterations). A 1-wei rounding cushion is subtracted before converting back via floor division and applying `fee_bps`.
+Both `get_D` and `get_y` iterate integer Newton-Raphson until $|y - y_{\text{prev}}| \le 1$ (max 255 iterations). Fee `fee_bps` is deducted on the normalized `dy` **before** converting back to raw units via floor division (matching real Curve behavior).
 
 ---
 
@@ -40,7 +41,9 @@ $$B_t = \sum_{u \in \text{fills}} \text{user\_in}_{u,t} + \sum_{\ell \in \text{a
 3. Full fills require `amount_in_filled == intent.amount_in` and `amount_out_received >= intent.min_amount_out`.
 4. Partial fills (`allow_partial=True`) require exact integer cross-multiplication:
    $$\text{amount\_out\_received} \cdot \text{intent.amount\_in} \ge \text{intent.min\_amount\_out} \cdot \text{amount\_in\_filled}$$
-5. CoW transfers are capped to actual matched peer-to-peer token volume $\min(\sum \text{user\_in}_t, \sum \text{user\_out}_t)$ and cannot invent tokens or credits.
+5. **Non-empty fills & intermediate funding:** Empty plans are rejected. Every `AmmSwapLeg` must be funded by the running balance of `user_in + prior amm_out` (`running_balance[leg.token_in] >= leg.amount_in`), blocking unfunded flash-loops.
+6. **Truthful CoW volume:** Credited CoW volume per token is strictly capped at unrouted peer-to-peer flow: `min(max(0, user_in[t] - amm_in[t]), max(0, user_out[t] - amm_out[t]))`, so attaching fake `cow_transfers` to an AMM-routed baseline credits `$0.00`.
+7. **Trust-boundary checks:** Non-positive oracle prices and negative gas prices are rejected.
 
 ---
 
@@ -57,13 +60,11 @@ Each miner signs both phases with its Bittensor `sr25519` hotkey:
 For each verified plan, net surplus (in integer USDC micro-units) is:
 $$S_{\text{net}} = \sum_{u} \text{val}_{\text{USDC}}(\text{out}_u - \text{min\_out}_u) - \sum_{\ell} \text{gas}(\text{type}_\ell)$$
 
-1. **Baseline Floor:** Validator runs its built-in single-hop sequential `BaselineGreedySolver` to obtain $S_{\text{base}}$. Excess surplus is $E_i = \max(0, S_{\text{net},i} - S_{\text{base}})$. Zero excess = zero reward.
-2. **Latency Taper:** $L_i = 1.0$ for commit latency $\le 1500\text{ ms}$, tapering linearly to $0.5$ at $5000\text{ ms}$.
-3. **Super-Linear Sybil Copy Penalty:** Every valid plan with $E_i > 0$ is mapped to a quantized structural fingerprint (aggregating AMM flow by `(pool_id, token_in, token_out)` and quantizing amounts into ~1% buckets so minor reordering/jitter cannot evade detection). If $k$ miners share a fingerprint, each receives penalty:
-   $$P(k) = \frac{1}{k^{p}}, \quad p = 1.5$$
-   **Anti-Sybil Theorem:** Total combined raw score of cloning one plan across $k$ UIDs is:
-   $$k \cdot \frac{E \cdot L}{k^{1.5}} = \frac{E \cdot L}{\sqrt{k}} < E \cdot L \quad \forall k \ge 2$$
-   For example, cloning a solver across 4 UIDs halves total emission (`0.50x`). Splitting across Sybils is strictly unprofitable.
+1. **Baseline Floor & Completeness Multiplier:** Validator runs its built-in single-hop sequential `BaselineGreedySolver` and clamps $S_{\text{base}} = \max(0, S_{\text{base,raw}})$. Excess surplus is $E_i = \max(0, S_{\text{net},i} - S_{\text{base}})$. Raw score is multiplied by quadratic fill completeness $(|\text{fills}_i| / |\text{intents}|)^2$ so dropping intents is strongly penalized.
+2. **Latency Taper:** $L_i = 1.0$ for commit latency $\le 1500\text{ ms}$, tapering linearly to $0.5$ at $5000\text{ ms}$. (Commit latency only; reveal must satisfy the SLA timeout.)
+3. **Super-Linear Sybil Copy Penalty:** Every valid plan with $E_i > 0$ is mapped to an **economic-flow fingerprint** aggregating `(pool_id, token_in, token_out)` flows and quantized `fills` to 2 significant digits (`cow_transfers` decomposition is excluded so cosmetic CoW jitter cannot evade clustering). If $k$ miners share a fingerprint, each receives penalty $P(k) = 1 / k^{1.5}$:
+   - Against any unique honest competitor, cloning one plan across $k$ UIDs reduces total combined pre-normalization score to $k / k^{1.5} = 1 / \sqrt{k} < 1$ (e.g. `k=4` yields `0.50x`).
+   - *Note:* If every positive-scoring miner submits the same plan, post-penalty normalization still distributes `100%` across that cluster; full Sybil defense on mainnet pairs this with stake-weighted coldkey diversity.
 4. **Rolling EMA with Multiplicative Slash:**
    - Honest round: $\text{EMA}_i^{(t)} = (1 - \alpha)\,\text{EMA}_i^{(t-1)} + \alpha \cdot \hat{r}_i^{(t)}$ ($\alpha = 0.25$)
    - Slashed round (`invalid_sig`, `commit_mismatch`, `invalid_plan`, timeout): $\text{EMA}_i^{(t)} = (1 - \lambda)\,\text{EMA}_i^{(t-1)}$ ($\lambda = 0.35$)

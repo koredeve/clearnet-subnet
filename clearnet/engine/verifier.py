@@ -54,12 +54,36 @@ def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResul
             total_intents=total_intents,
         )
 
+    if not plan.fills:
+        return VerificationResult(
+            valid=False,
+            reason="empty plan: at least one intent fill required",
+            total_intents=total_intents,
+        )
+
+    for tok_sym, tok_info in problem.tokens.items():
+        if tok_info.price_usdc <= 0:
+            return VerificationResult(
+                valid=False,
+                reason=f"invalid non-positive oracle price for {tok_sym}",
+                total_intents=total_intents,
+            )
+
+    for g_key, g_val in problem.gas_price_usdc.items():
+        if g_val < 0:
+            return VerificationResult(
+                valid=False,
+                reason=f"invalid negative gas price for {g_key}",
+                total_intents=total_intents,
+            )
+
     intent_map = {it.intent_id: it for it in problem.intents}
     v2_map = {p.pool_id: p.model_copy(deep=True) for p in problem.v2_pools}
     v3_map = {p.pool_id: p.model_copy(deep=True) for p in problem.v3_pools}
     curve_map = {p.pool_id: p.model_copy(deep=True) for p in problem.curve_pools}
 
     clearing_balance: dict[str, int] = defaultdict(int)
+    running_balance: dict[str, int] = defaultdict(int)
     user_in_by_token: dict[str, int] = defaultdict(int)
     user_out_by_token: dict[str, int] = defaultdict(int)
     amm_in_by_token: dict[str, int] = defaultdict(int)
@@ -127,6 +151,7 @@ def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResul
 
         # User supplies token_in to clearing house and receives token_out
         clearing_balance[intent.token_in] += fill.amount_in_filled
+        running_balance[intent.token_in] += fill.amount_in_filled
         clearing_balance[intent.token_out] -= fill.amount_out_received
         user_in_by_token[intent.token_in] += fill.amount_in_filled
         user_out_by_token[intent.token_out] += fill.amount_out_received
@@ -138,7 +163,7 @@ def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResul
         if surplus_raw > 0:
             gross_surplus_usdc += raw_to_usdc_micro(surplus_raw, out_tok.decimals, out_tok.price_usdc)
 
-    # Sequential replay of AMM legs against mutated pool copies
+    # Sequential replay of AMM legs against mutated pool copies with strict intermediate funding
     amm_counts = {"v2": 0, "v3": 0, "curve": 0}
     amm_volume_usdc = 0
     for idx, leg in enumerate(plan.amm_legs):
@@ -146,6 +171,15 @@ def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResul
             return VerificationResult(
                 valid=False,
                 reason=f"unknown token in amm_leg[{idx}]",
+                total_intents=total_intents,
+            )
+        if running_balance[leg.token_in] < leg.amount_in:
+            return VerificationResult(
+                valid=False,
+                reason=(
+                    f"amm_leg[{idx}] unfunded {leg.token_in}: "
+                    f"have {running_balance[leg.token_in]} < need {leg.amount_in}"
+                ),
                 total_intents=total_intents,
             )
         try:
@@ -167,6 +201,8 @@ def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResul
                 total_intents=total_intents,
             )
 
+        running_balance[leg.token_in] -= leg.amount_in
+        running_balance[leg.token_out] += actual_out
         clearing_balance[leg.token_in] -= leg.amount_in
         clearing_balance[leg.token_out] += actual_out
         amm_in_by_token[leg.token_in] += leg.amount_in
@@ -233,11 +269,13 @@ def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResul
                 total_intents=total_intents,
             )
 
-    # Cap CoW volume per token to the actual clearing-house peer-to-peer matched volume
+    # Truthful CoW volume: only token flow that bypassed AMM pools in BOTH directions counts as P2P CoW
     cow_volume_usdc = 0
     for token, claimed_raw in cow_raw_by_token.items():
-        real_p2p = min(user_in_by_token[token], user_out_by_token[token])
-        credited_raw = min(claimed_raw, real_p2p)
+        unrouted_in = max(0, user_in_by_token[token] - amm_in_by_token[token])
+        unrouted_out = max(0, user_out_by_token[token] - amm_out_by_token[token])
+        true_p2p = min(unrouted_in, unrouted_out)
+        credited_raw = min(claimed_raw, true_p2p)
         tok = problem.tokens[token]
         cow_volume_usdc += raw_to_usdc_micro(credited_raw, tok.decimals, tok.price_usdc)
 

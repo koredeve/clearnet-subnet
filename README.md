@@ -35,24 +35,25 @@ flowchart LR
 
 ---
 
-## Verified 20-Round Tournament Benchmark
-Run locally via `.venv/bin/python scripts/run_benchmark.py` (live CoinGecko spot prices: `WETH=$1,561.33`, `WBTC=$48,319.00`, `wstETH=$1,954.75`; avg baseline net surplus: **`$20,326.37`**):
+## Verified 20-Round Tournament Benchmark (Post-Audit Hardened)
+Run locally via `.venv/bin/python scripts/run_benchmark.py` (live CoinGecko spot prices: `WETH=$1,564.75`, `WBTC=$48,434.00`, `wstETH=$1,959.07`; avg baseline net surplus: **`$20,326.42`**; **`42/42` `pytest` tests passing**):
 
 | UID | Solver | Valid / Slashed | Avg Excess Surplus | Avg CoW Vol | Avg Latency | Final Weight |
 |---:|---|:---:|---:|---:|---:|---:|
-| 0 | `baseline_greedy` | 20/0 | $0.00 | $0 | 3.4 ms | **0.0000** |
-| 1 | `multipool_split` | 20/0 | $6,780.83 | $0 | 448.4 ms | **0.0855** |
-| 2 | `cow_ring_hybrid` | 20/0 | $6,891.99 | $190,318 | 1194.6 ms | **0.6581** |
-| 3 | `attack_conservation` | 0/20 | $0.00 | $0 | 1336.1 ms | **0.0000** |
-| 4 | `attack_double_spend` | 0/20 | $0.00 | $0 | 2.9 ms | **0.0000** |
-| 5 | `attack_tamper_reveal` | 0/20 | $0.00 | $0 | 1239.8 ms | **0.0000** |
-| 6 | `sybil_cow_copy_a` | 20/0 | $6,780.83 | $0 | 492.2 ms | **0.0855** |
-| 7 | `sybil_cow_copy_b` | 20/0 | $6,780.83 | $0 | 481.6 ms | **0.0855** |
-| 8 | `sybil_cow_copy_c` | 20/0 | $6,780.83 | $0 | 500.6 ms | **0.0853** |
+| 0 | `baseline_greedy` | 20/0 | $0.00 | $0 | 3.8 ms | **0.0000** |
+| 1 | `multipool_split` | 20/0 | $6,624.74 | $0 | 485.1 ms | **0.0822** |
+| 2 | `cow_ring_hybrid` | 20/0 | $6,729.58 | $84,384 | 1198.7 ms | **0.6711** |
+| 3 | `attack_conservation` | 0/20 | $0.00 | $0 | 1207.2 ms | **0.0000** |
+| 4 | `attack_double_spend` | 0/20 | $0.00 | $0 | 3.0 ms | **0.0000** |
+| 5 | `attack_tamper_reveal` | 0/20 | $0.00 | $0 | 1191.0 ms | **0.0000** |
+| 6 | `sybil_cow_copy_a` | 20/0 | $6,624.74 | $0 | 501.8 ms | **0.0822** |
+| 7 | `sybil_cow_copy_b` | 20/0 | $6,624.74 | $0 | 502.5 ms | **0.0822** |
+| 8 | `sybil_cow_copy_c` | 20/0 | $6,624.74 | $0 | 503.5 ms | **0.0822** |
 
-- Subtensor `u16` weights: `uids=[1, 2, 6, 7, 8]`, `weights=[5605, 43127, 5605, 5605, 5593]` (sum = `1.000000`).
+- Subtensor `u16` weights: `uids=[1, 2, 6, 7, 8]`, `weights=[5389, 43980, 5389, 5389, 5389]` (sum = `1.000000`).
 - UIDs `1, 6, 7, 8` emitted identical split plans and were automatically detected as a `k=4` Sybil cluster (`1 / 4^1.5 = 0.125x` each).
 - All 3 adversarial attack miners were caught and slashed **20/20 rounds (`0.0000` weight)**.
+- Hardened against DeepSeek-V4.1 adversarial audit findings: rate-scaled Curve LST math (`wstETH/WETH`), CoW-jitter-immune economic fingerprinting, intermediate `running_balance` funding check, truthful unrouted CoW volume derivation, empty-plan rejection + quadratic completeness multiplier, and idempotent full-budget `deploy_testnet.py`.
 
 ---
 

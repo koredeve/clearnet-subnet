@@ -101,14 +101,14 @@ def _quantize_int(val: int, bucket_bps: int = 100) -> int:
 
 
 def fingerprint_plan(plan: ExecutionPlan, bucket_bps: int = 100) -> str:
-    """Compute a structural + quantized-flow fingerprint to detect Sybil copy-clusters."""
+    """Compute an economic-flow fingerprint immune to cosmetic CoW transfer jitter or leg reordering.
+
+    Excludes cow_transfers entirely because CoW transfer decomposition does not alter
+    clearing-house balances, surplus, or gas beyond count — preventing Sybil evasion.
+    """
     fills_sig = sorted(
         (f.intent_id, _quantize_int(f.amount_in_filled, bucket_bps))
         for f in plan.fills
-    )
-    cow_sig = sorted(
-        (c.from_intent_id, c.to_intent_id, c.token, _quantize_int(c.amount, bucket_bps))
-        for c in plan.cow_transfers
     )
     # Aggregate AMM flow per (pool_id, token_in, token_out) so leg reordering cannot evade detection
     amm_agg: dict[tuple[str, str, str], int] = {}
@@ -120,7 +120,7 @@ def fingerprint_plan(plan: ExecutionPlan, bucket_bps: int = 100) -> str:
         for k, v in amm_agg.items()
     )
     blob = json.dumps(
-        {"f": fills_sig, "c": cow_sig, "a": amm_sig},
+        {"f": fills_sig, "a": amm_sig},
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")

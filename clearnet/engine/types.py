@@ -28,6 +28,14 @@ class V3TickRange(BaseModel):
     sqrt_price_upper: str  # raw-unit Decimal string
     liquidity: int = Field(ge=0)
 
+    @field_validator("tick_upper")
+    @classmethod
+    def check_tick_order(cls, v: int, info) -> int:
+        tl = info.data.get("tick_lower")
+        if tl is not None and v <= tl:
+            raise ValueError("tick_upper must be strictly greater than tick_lower")
+        return v
+
 
 class UniswapV3Pool(BaseModel):
     pool_id: str
@@ -47,6 +55,7 @@ class CurveStablePool(BaseModel):
     balances: list[int] = Field(min_length=2)
     amplification: int = Field(gt=0)
     fee_bps: int = Field(default=4, ge=0, lt=10_000)
+    rates: list[int] | None = None  # optional 1e18-scaled exchange rates for non-1:1 assets (e.g. wstETH)
 
     @field_validator("decimals")
     @classmethod

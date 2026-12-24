@@ -104,10 +104,10 @@ class IncentiveMechanism:
         problem: BatchProblem,
         submissions: list[MinerSubmission],
     ) -> RoundScoringResult:
-        # Compute validator baseline floor
+        # Compute validator baseline floor (clamped >= 0 so empty/dropping plans cannot profit)
         baseline_plan = self.baseline_solver_fn(problem)
         baseline_ver = verify_plan(problem, baseline_plan)
-        baseline_net_micro = baseline_ver.net_surplus_usdc if baseline_ver.valid else 0
+        baseline_net_micro = max(0, baseline_ver.net_surplus_usdc) if baseline_ver.valid else 0
 
         details: list[MinerScoreDetail] = []
         valid_fps: list[str] = []
@@ -240,15 +240,18 @@ class IncentiveMechanism:
             )
 
         # Pass 2: Sybil / duplicate-cluster super-linear penalty (1 / k**sybil_exponent)
+        # + quadratic fill-completeness multiplier so dropping intents is strictly penalized.
         cluster_counts = Counter(valid_fps)
         total_raw = 0.0
         for d in details:
             if d.valid and d.excess_surplus_usdc > 0 and d.cluster_fingerprint is not None:
                 k = max(1, cluster_counts[d.cluster_fingerprint])
                 penalty = 1.0 / (k**self.sybil_exponent)
+                total_it = max(1, len(problem.intents))
+                completeness = min(1.0, d.filled_intents / total_it)
                 d.cluster_size = k
                 d.sybil_penalty = penalty
-                d.raw_score = d.excess_surplus_usdc * d.latency_multiplier * penalty
+                d.raw_score = d.excess_surplus_usdc * d.latency_multiplier * penalty * (completeness**2)
                 total_raw += d.raw_score
 
         # Pass 3: Round normalization & EMA + multiplicative slash update

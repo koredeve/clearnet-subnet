@@ -237,9 +237,10 @@ def generate_batch(
         _make_v3_pool("v3_wbtc_weth_5", "WBTC", "WETH", rng.uniform(70_000, 130_000), prices, 5, rng.uniform(0.997, 1.003)),
     ]
 
-    # Curve 3pool (USDC / USDT / DAI) + wstETH / WETH StableSwap
+    # Curve 3pool (USDC / USDT / DAI) + rate-scaled wstETH / WETH StableSwap
     c3_depth = rng.uniform(1_200_000, 2_200_000)
     wst_depth_weth = rng.uniform(220, 420)
+    wst_rate = max(1, int(round((prices["wstETH"] / prices["WETH"]) * 10**18)))
     curve_pools = [
         CurveStablePool(
             pool_id="curve_3pool",
@@ -252,6 +253,7 @@ def generate_batch(
             ],
             amplification=2000,
             fee_bps=4,
+            rates=[10**18, 10**18, 10**18],
         ),
         CurveStablePool(
             pool_id="curve_wsteth_weth",
@@ -263,6 +265,7 @@ def generate_batch(
             ],
             amplification=100,
             fee_bps=4,
+            rates=[wst_rate, 10**18],
         ),
     ]
 

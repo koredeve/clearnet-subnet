@@ -40,10 +40,7 @@ def _btcli_json(network: str, *args: str) -> Any:
 
 
 def _query_registration_cost(network: str) -> float:
-    try:
-        return _parse_tao(_btcli_json(network, "query", "subnet-registration-cost"))
-    except Exception:
-        return 1.0
+    return _parse_tao(_btcli_json(network, "query", "subnet-registration-cost"))
 
 
 def _result_record(res: Any) -> dict[str, Any]:
@@ -124,14 +121,21 @@ def main() -> None:
     if args.dry_run and args.execute:
         parser.error("Pass either --dry-run or --execute, not both.")
 
+    sub = bt.Subtensor(network=args.network)
     owner_w = Wallet(name=args.owner, hotkey=args.hotkey)
     val_w = Wallet(name=args.validator, hotkey=args.hotkey)
     miner_names = [m.strip() for m in args.miners.split(",") if m.strip()]
     miner_wallets = [(m, Wallet(name=m, hotkey=args.hotkey)) for m in miner_names]
+    fund_targets = [("validator", val_w)] + miner_wallets
 
-    sub = bt.Subtensor(network=args.network)
-    reg_cost = _query_registration_cost(args.network)
-    required_tao = reg_cost + 0.5
+    try:
+        reg_cost = _query_registration_cost(args.network)
+    except Exception as exc:
+        print(f"[BLOCKED] Failed to query live subnet registration cost on '{args.network}': {exc}")
+        raise SystemExit(2)
+
+    # Full budget: registration + top-ups for each target coldkey + fee buffer
+    required_tao = reg_cost + (0.25 * len(fund_targets)) + 0.15
 
     owner_ss58 = owner_w.coldkeypub.ss58_address
     val_hotkey = val_w.hotkeypub.ss58_address
@@ -183,22 +187,51 @@ def main() -> None:
         )
         raise SystemExit(2)
 
-    tx_log: dict[str, Any] = {}
+    out_path = ROOT / "data" / "testnet_deployment.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    existing_deploy: dict[str, Any] = {}
+    if out_path.exists():
+        try:
+            existing_deploy = json.loads(out_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            existing_deploy = {}
 
-    # 1. Register subnet bound to validator hotkey (becomes UID 0 owner hotkey)
-    print(f"1/4 Registering ClearNet subnet (owner hotkey={val_hotkey})...")
-    reg_intent = bt.RegisterSubnet(hotkey_ss58=val_hotkey)
-    reg_plan = sub.plan(reg_intent, owner_w)
-    print(f"    plan fee={getattr(reg_plan, 'fee', 'n/a')}")
-    reg_res = sub.execute(reg_intent, owner_w)
-    if hasattr(reg_res, "raise_for_failure"):
-        reg_res.raise_for_failure()
-    reg_rec = _result_record(reg_res)
-    netuid = _find_netuid_from_result_or_chain(reg_res, args.network, owner_ss58)
-    if netuid is None:
-        raise RuntimeError(f"RegisterSubnet succeeded but netuid could not be determined: {reg_rec!r}")
-    tx_log["register_subnet"] = {"netuid": netuid, **reg_rec}
-    print(f"    -> Registered NetUID {netuid} | ext={reg_rec['extrinsic_id']} | block={reg_rec['block_hash']}")
+    tx_log: dict[str, Any] = dict(existing_deploy.get("transactions", {}))
+
+    # 1. Idempotent subnet registration (resume existing netuid if already deployed)
+    netuid: int | None = existing_deploy.get("netuid")
+    if netuid is not None:
+        netuid = int(netuid)
+        print(f"1/4 Resuming existing deployment on NetUID {netuid} (skipping RegisterSubnet).")
+    else:
+        print(f"1/4 Registering ClearNet subnet (owner hotkey={val_hotkey})...")
+        reg_intent = bt.RegisterSubnet(hotkey_ss58=val_hotkey)
+        reg_plan = sub.plan(reg_intent, owner_w)
+        print(f"    plan fee={getattr(reg_plan, 'fee', 'n/a')}")
+        reg_res = sub.execute(reg_intent, owner_w)
+        if hasattr(reg_res, "raise_for_failure"):
+            reg_res.raise_for_failure()
+        reg_rec = _result_record(reg_res)
+        netuid = _find_netuid_from_result_or_chain(reg_res, args.network, owner_ss58)
+        if netuid is None:
+            raise RuntimeError(f"RegisterSubnet succeeded but netuid could not be determined: {reg_rec!r}")
+        tx_log["register_subnet"] = {"netuid": netuid, **reg_rec}
+        # Persist netuid IMMEDIATELY so retries never double-register
+        out_path.write_text(
+            json.dumps(
+                {
+                    "deployed_at_utc": datetime.now(timezone.utc).isoformat(),
+                    "network": args.network,
+                    "netuid": netuid,
+                    "owner_coldkey": owner_ss58,
+                    "registration_cost_tao": reg_cost,
+                    "transactions": tx_log,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        print(f"    -> Registered NetUID {netuid} | ext={reg_rec['extrinsic_id']} | block={reg_rec['block_hash']}")
 
     # 2. Check start schedule & attempt StartCall (graceful if activation delay is pending)
     print(f"2/4 Checking start schedule & attempting StartCall for NetUID {netuid}...")
@@ -223,8 +256,7 @@ def main() -> None:
 
     # 3. Top up validator & miner coldkeys if low
     print("3/4 Funding validator and miner coldkeys if < 0.1 TAO...")
-    fund_targets = [("validator", val_w)] + miner_wallets
-    tx_log["transfers"] = []
+    tx_log["transfers"] = list(tx_log.get("transfers", []))
     for role, target_w in fund_targets:
         dest = target_w.coldkeypub.ss58_address
         cur = _parse_tao(sub.read("balance", coldkey_ss58=dest))
@@ -282,8 +314,6 @@ def main() -> None:
             )
             print(f"    -> Warning: failed to register {role} hotkey {hk}: {exc}")
 
-    out_path = ROOT / "data" / "testnet_deployment.json"
-    out_path.parent.mkdir(parents=True, exist_ok=True)
     record = {
         "deployed_at_utc": datetime.now(timezone.utc).isoformat(),
         "network": args.network,
@@ -308,6 +338,10 @@ def main() -> None:
     }
     out_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
     print(f"\nDeployment record saved to {out_path}")
+    failed_neurons = [n for n in tx_log.get("neurons", []) if n.get("status") == "failed"]
+    if failed_neurons:
+        print(f"[ERROR] {len(failed_neurons)} neuron registration(s) failed; re-run safely to resume.")
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

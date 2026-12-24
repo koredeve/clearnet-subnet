@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal, ROUND_FLOOR, localcontext
+import math
 from typing import Mapping
 
 from .types import AmmSwapLeg, CurveStablePool, UniswapV2Pool, UniswapV3Pool
@@ -11,6 +12,15 @@ BPS_DENOM = 10_000
 Q96 = 1 << 96
 DECIMAL_PREC = 60
 CURVE_PRECISION = 10**18
+RATE_SCALE = 10**18
+LN_1_0001 = math.log(1.0001)
+
+
+def _tick_from_sqrt_price(cur_sqrt: Decimal) -> int:
+    price_f = float(cur_sqrt * cur_sqrt)
+    if price_f <= 0:
+        return -887_272
+    return int(math.floor(math.log(price_f) / LN_1_0001))
 
 
 class AmmError(ValueError):
@@ -213,7 +223,7 @@ def quote_and_apply_v3(
             raise AmmError(f"v3 swap on {pool.pool_id} produced zero output")
 
         _set_v3_sqrt_price(pool, cur_sqrt)
-        pool.current_tick = new_tick
+        pool.current_tick = _tick_from_sqrt_price(cur_sqrt)
         return amount_out
 
 
@@ -289,21 +299,25 @@ def quote_and_apply_curve(
     if len(pool.balances) != n or len(pool.decimals) != n:
         raise AmmError(f"curve pool {pool.pool_id} has mismatched array lengths")
 
+    rates = pool.rates if pool.rates is not None else [RATE_SCALE] * n
+    if len(rates) != n or any(r <= 0 for r in rates):
+        raise AmmError(f"curve pool {pool.pool_id} has invalid rates")
+
     mults = [10 ** (18 - d) for d in pool.decimals]
-    xp = [pool.balances[k] * mults[k] for k in range(n)]
+    xp = [(pool.balances[k] * mults[k] * rates[k]) // RATE_SCALE for k in range(n)]
 
     d = _curve_get_d(xp, pool.amplification)
-    x_new = xp[i] + amount_in * mults[i]
+    x_new = xp[i] + (amount_in * mults[i] * rates[i]) // RATE_SCALE
     y_new = _curve_get_y(i, j, x_new, xp, pool.amplification, d)
 
-    # Subtract 1 wei rounding cushion before floor division (exact Curve convention)
+    # Subtract 1 wei rounding cushion and apply fee on normalized dy (exact Curve convention)
     dy_scaled = xp[j] - y_new - 1
     if dy_scaled <= 0:
         raise AmmError(f"curve swap on {pool.pool_id} produced zero output")
 
-    dy_raw = dy_scaled // mults[j]
-    fee = (dy_raw * pool.fee_bps) // BPS_DENOM
-    amount_out = dy_raw - fee
+    dy_fee_scaled = (dy_scaled * pool.fee_bps) // BPS_DENOM
+    dy_after_fee_scaled = dy_scaled - dy_fee_scaled
+    amount_out = (dy_after_fee_scaled * RATE_SCALE) // (mults[j] * rates[j])
 
     if amount_out <= 0:
         raise AmmError(f"curve swap on {pool.pool_id} produced zero output after fee")
