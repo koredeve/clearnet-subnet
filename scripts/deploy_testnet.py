@@ -180,16 +180,46 @@ def _prepare_signed_register(
     return unsigned, sig, plan, signed_ext
 
 
+def _prepare_signed_batch(
+    sub: bt.Subtensor,
+    reg_intent: bt.RegisterSubnet,
+    owner_w: Wallet,
+    tip_rao: int,
+    count: int = 600,
+) -> tuple[Any, Any, list[str], float]:
+    """Prepare once on RPC, then locally build `count` unique sr25519 SignedExtrinsic payloads."""
+    t0 = time.monotonic()
+    owner_ss58 = owner_w.coldkeypub.ss58_address
+    plan = sub.plan(reg_intent, owner_w)
+    unsigned = sub.prepare_call(plan.call, address=owner_ss58, period=128, tip=tip_rao)
+    raw = sub._client._executor.substrate.raw
+    data_hex_list: list[str] = []
+    seen_hashes: set[str] = set()
+    for _ in range(count):
+        sig = owner_w.coldkey.sign(unsigned.payload)
+        if len(sig) != 64:
+            raise RuntimeError(f"Expected 64-byte sr25519 signature, got {len(sig)} bytes")
+        ext = sub._call(raw.attach_signature(unsigned, sig))
+        if ext.extrinsic_hash in seen_hashes:
+            raise RuntimeError("Duplicate extrinsic_hash generated in sr25519 batch")
+        seen_hashes.add(ext.extrinsic_hash)
+        data_hex_list.append(ext.data_hex)
+    return unsigned, plan, data_hex_list, time.monotonic() - t0
+
+
 def _burst_submit_worker(
     worker_idx: int,
     sub_client: bt.Subtensor,
-    data_hex: str,
+    data_hex_slice: list[str],
     fire_event: threading.Event,
     stop_event: threading.Event,
     fire_time_box: list[float],
-    burst_window_s: float = 16.0,
+    accepted_hex_box: list[str],
+    accepted_lock: threading.Lock,
+    num_conns: int = 4,
+    burst_window_s: float = 15.0,
 ) -> tuple[bool, str]:
-    """Wait for fire_event, then submit raw extrinsic every 100ms (staggered 33ms across workers)."""
+    """Wait for fire_event, then submit a fresh unique-hash raw extrinsic every 100ms (staggered)."""
     while not stop_event.is_set():
         if fire_event.wait(timeout=0.1):
             break
@@ -197,34 +227,40 @@ def _burst_submit_worker(
         return False, "stopped"
 
     if worker_idx > 0:
-        time.sleep(worker_idx * 0.033)
+        time.sleep(worker_idx * (0.100 / max(1, num_conns)))
 
     deadline = (fire_time_box[0] if fire_time_box else time.monotonic()) + burst_window_s
     last_msg = "no_response"
-    while not stop_event.is_set() and time.monotonic() < deadline:
+    raw = sub_client._client._executor.substrate.raw
+    for shot_idx, data_hex in enumerate(data_hex_slice):
+        if stop_event.is_set() or time.monotonic() >= deadline:
+            break
         t0 = time.monotonic()
         try:
-            raw = sub_client._client._executor.substrate.raw
             res = sub_client._call(raw.rpc_request("author_submitExtrinsic", [data_hex]))
             ts = datetime.now(timezone.utc).isoformat()
-            print(f"    [ACCEPTED conn={worker_idx} @ {ts}] tx={res}", flush=True)
+            print(f"    [ACCEPTED conn={worker_idx} shot={shot_idx} @ {ts}] tx={res}", flush=True)
+            with accepted_lock:
+                if not accepted_hex_box:
+                    accepted_hex_box.append(data_hex)
+            stop_event.set()
             return True, str(res)
         except Exception as exc:
             msg = str(exc)
             last_msg = msg
             low = msg.lower()
-            if "already imported" in low:
+            if "already imported" in low or "priority is too low" in low:
                 ts = datetime.now(timezone.utc).isoformat()
-                print(f"    [ACCEPTED conn={worker_idx} @ {ts}] already_imported ({msg})", flush=True)
-                return True, "already_imported"
-            # While node is at target-2 or briefly rate-limited, keep firing rapidly
-            if not any(k in low for k in ("invalid", "custom", "future", "temporarily", "rate")):
-                print(f"    [burst conn={worker_idx}] err={msg}", flush=True)
+                print(f"    [POOL_CONFLICT_OK conn={worker_idx} shot={shot_idx} @ {ts}] {msg}", flush=True)
+                stop_event.set()
+                return True, msg
+            if not any(k in low for k in ("invalid", "custom", "future", "temporarily", "banned", "rate")):
+                print(f"    [burst conn={worker_idx} shot={shot_idx}] err={msg}", flush=True)
         elapsed = time.monotonic() - t0
         sleep_rem = 0.100 - elapsed
         if sleep_rem > 0 and not stop_event.is_set():
             time.sleep(sleep_rem)
-    return False, last_msg
+    return False, f"exhausted_or_timeout({last_msg})"
 
 
 def _snipe_register_subnet(
@@ -234,9 +270,9 @@ def _snipe_register_subnet(
     tip_tao: float,
     max_slots: int,
     wait_for_slot: bool,
-    connections: int = 3,
+    connections: int = 4,
 ) -> tuple[Any | None, bt.Subtensor]:
-    """Pre-sign with tip and burst author_submitExtrinsic across N warm connections at target-1."""
+    """Pre-sign 600 unique-hash txs and burst author_submitExtrinsic across N connections at target-1."""
     owner_ss58 = owner_w.coldkeypub.ss58_address
     tip_rao = max(0, int(round(tip_tao * 1_000_000_000)))
     reg_intent = bt.RegisterSubnet(hotkey_ss58=val_hotkey)
@@ -296,7 +332,7 @@ def _snipe_register_subnet(
 
             cur_blk, target_blk, last_netuid = _next_registration_slot(header_sub)
             submit_subs = [bt.Subtensor(network=network) for _ in range(num_conns)]
-            for idx, s_conn in enumerate(submit_subs):
+            for s_conn in submit_subs:
                 _ = int(s_conn.block)
             print(
                 f"    [slot {slot_idx + 1}/{max_slots}] Armed {num_conns} warm RPC connection(s) + block stream: "
@@ -304,19 +340,21 @@ def _snipe_register_subnet(
                 flush=True,
             )
 
-            signed_bundle: tuple[Any, bytes, Any, Any] | None = None
+            batch_bundle: tuple[Any, Any, list[str], float] | None = None
             if cur_blk >= target_blk - 5:
-                signed_bundle = _prepare_signed_register(submit_subs[0], reg_intent, owner_w, tip_rao)
-                u0, _s0, _p0, ext0 = signed_bundle
+                batch_bundle = _prepare_signed_batch(submit_subs[0], reg_intent, owner_w, tip_rao, count=600)
+                u0, _p0, hex_list0, dt0 = batch_bundle
                 print(
-                    f"    pre-signed RegisterSubnet: block={cur_blk}, target={target_blk}, "
-                    f"nonce={u0.nonce}, era={u0.era}, tip_rao={tip_rao}, ext_hash={ext0.extrinsic_hash}",
+                    f"    pre-signed {len(hex_list0)} unique sr25519 RegisterSubnet extrinsics in {dt0:.3f}s "
+                    f"(block={cur_blk}, target={target_blk}, nonce={u0.nonce}, era={u0.era}, tip_rao={tip_rao})",
                     flush=True,
                 )
 
             fire_event = threading.Event()
             fire_lock = threading.Lock()
+            accepted_lock = threading.Lock()
             fire_time_box: list[float] = []
+            accepted_hex_box: list[str] = []
 
             def _trigger_burst(reason: str) -> None:
                 with fire_lock:
@@ -326,7 +364,7 @@ def _snipe_register_subnet(
                         print(f"    [BURST START @ {ts_now}] reason={reason}, target={target_blk}", flush=True)
                         fire_event.set()
 
-            if cur_blk >= target_blk - 1 and signed_bundle is not None:
+            if cur_blk >= target_blk - 1 and batch_bundle is not None:
                 _trigger_burst(f"joined_at_{cur_blk}")
 
             with ThreadPoolExecutor(max_workers=num_conns) as pool:
@@ -335,48 +373,55 @@ def _snipe_register_subnet(
 
                 def _ensure_workers() -> None:
                     nonlocal workers_started
-                    if workers_started or signed_bundle is None:
+                    if workers_started or batch_bundle is None:
                         return
-                    data_hex = signed_bundle[3].data_hex
+                    hex_list = batch_bundle[2]
                     for i, s_conn in enumerate(submit_subs):
                         futures.append(
                             pool.submit(
                                 _burst_submit_worker,
                                 i,
                                 s_conn,
-                                data_hex,
+                                hex_list[i::num_conns],
                                 fire_event,
                                 stop_event,
                                 fire_time_box,
-                                16.0,
+                                accepted_hex_box,
+                                accepted_lock,
+                                num_conns,
+                                15.0,
                             )
                         )
                     workers_started = True
 
-                if cur_blk >= target_blk - 5 and signed_bundle is not None:
+                if cur_blk >= target_blk - 5 and batch_bundle is not None:
                     _ensure_workers()
 
                 if not fire_event.is_set():
                     for hdr in header_sub.blocks():
                         blk_num = int(hdr.number)
                         print(f"    header block={blk_num} (target={target_blk})", flush=True)
-                        if blk_num >= target_blk - 5 and signed_bundle is None:
-                            signed_bundle = _prepare_signed_register(submit_subs[0], reg_intent, owner_w, tip_rao)
-                            u0, _s0, _p0, ext0 = signed_bundle
+                        if blk_num >= target_blk - 5 and batch_bundle is None:
+                            batch_bundle = _prepare_signed_batch(
+                                submit_subs[0], reg_intent, owner_w, tip_rao, count=600
+                            )
+                            u0, _p0, hex_list0, dt0 = batch_bundle
                             print(
-                                f"    pre-signed RegisterSubnet: block={blk_num}, target={target_blk}, "
-                                f"nonce={u0.nonce}, era={u0.era}, tip_rao={tip_rao}, ext_hash={ext0.extrinsic_hash}",
+                                f"    pre-signed {len(hex_list0)} unique sr25519 RegisterSubnet extrinsics in {dt0:.3f}s "
+                                f"(block={blk_num}, target={target_blk}, nonce={u0.nonce}, era={u0.era}, tip_rao={tip_rao})",
                                 flush=True,
                             )
                             _ensure_workers()
                         if blk_num == target_blk - 2 and burst_timer is None:
                             _ensure_workers()
-                            burst_timer = threading.Timer(8.8, lambda: _trigger_burst("pre_block_8.8s_timer"))
+                            burst_timer = threading.Timer(9.2, lambda: _trigger_burst("pre_block_9.2s_timer"))
                             burst_timer.daemon = True
                             burst_timer.start()
                         if blk_num >= target_blk - 1:
-                            if signed_bundle is None:
-                                signed_bundle = _prepare_signed_register(submit_subs[0], reg_intent, owner_w, tip_rao)
+                            if batch_bundle is None:
+                                batch_bundle = _prepare_signed_batch(
+                                    submit_subs[0], reg_intent, owner_w, tip_rao, count=600
+                                )
                             _ensure_workers()
                             _trigger_burst(f"header_block_{blk_num}")
                             break
@@ -442,7 +487,7 @@ def main() -> None:
     parser.add_argument("--tip-tao", type=float, default=0.005, help="Substrate priority tip in TAO (default: 0.005)")
     parser.add_argument("--fund-tao", type=float, default=0.20, help="Funding per sub-wallet in TAO (default: 0.20)")
     parser.add_argument("--max-slots", type=int, default=2, help="Consecutive 720-block slots to attempt (default: 2)")
-    parser.add_argument("--connections", type=int, default=3, help="Parallel warm RPC connections for burst submit (default: 3)")
+    parser.add_argument("--connections", type=int, default=4, help="Parallel warm RPC connections for burst submit (default: 4)")
     parser.add_argument("--dry-run", action="store_true", help="Run pre-flight checks only (default)")
     parser.add_argument("--execute", action="store_true", help="Broadcast live testnet transactions")
     parser.add_argument("--wait-for-slot", action="store_true", help="Stream blocks and fire pre-signed RegisterSubnet on target-1")
