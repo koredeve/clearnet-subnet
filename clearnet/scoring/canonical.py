@@ -89,15 +89,15 @@ def verify_commitment(
 
 
 def _quantize_int(val: int, bucket_bps: int = 100) -> int:
-    """Quantize positive integers into relative-width buckets to defeat tiny-jitter copying."""
+    """Quantize positive integers to 2 significant digits (~1-10% width) to defeat jitter-copying."""
     if val <= 0:
         return 0
-    # Use log-like / coarse rounding relative to magnitude (~1% default bucket)
-    scale = max(1, (val * bucket_bps) // 10_000)
-    # Snap scale to nearest power of 10 so close values land in the same bucket
-    digits = len(str(scale)) - 1
-    step = 10**digits
-    return (val // step) * step
+    _ = bucket_bps
+    digits = len(str(val))
+    if digits <= 2:
+        return val
+    step = 10 ** (digits - 2)
+    return ((val + step // 2) // step) * step
 
 
 def fingerprint_plan(plan: ExecutionPlan, bucket_bps: int = 100) -> str:

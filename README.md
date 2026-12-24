@@ -1,6 +1,8 @@
 # ClearNet — Decentralized Batch-Auction & Concentrated-Liquidity Clearing Solver Subnet
 
 **2026 Bittensor Global Hackathon · Track 1: Build a Subnet**  
+**Live Clearing Floor Dashboard:** https://clearnet-subnet.vercel.app  
+**First-Draft Demo Video:** https://github.com/koredeve/clearnet-subnet/releases/tag/v0.1.0-checkpoint2  
 Built natively on **Bittensor SDK v11 (`11.3.17`)**, **FastAPI**, **React/Vite**, and **exact deterministic integer/Decimal AMM math** (zero LLM judges, zero floating-point rounding exploits).
 
 ---

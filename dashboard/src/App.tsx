@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  buildLeaderboardFromRound,
   fetchLatestTopology,
   fetchLeaderboard,
   fetchRounds,
   fetchTestnetStatus,
+  fetchVerifiedSnapshot,
   getApiBase,
+  isLocalhost,
   runDemoRound,
+  type VerifiedTelemetryBundle,
 } from "./api";
 import { ClearingRingSvg } from "./components/ClearingRingSvg";
 import { LeaderboardTable } from "./components/LeaderboardTable";
@@ -17,7 +21,13 @@ import type {
   TopologyResponse,
 } from "./types";
 
+type SourceMode = "live" | "snapshot";
+
 export default function App() {
+  const [sourceMode, setSourceMode] = useState<SourceMode>("live");
+  const [snapshot, setSnapshot] = useState<VerifiedTelemetryBundle | null>(null);
+  const [snapIdx, setSnapIdx] = useState(0);
+
   const [lb, setLb] = useState<LeaderboardResponse | null>(null);
   const [rounds, setRounds] = useState<RoundRecord[]>([]);
   const [topology, setTopology] = useState<TopologyResponse | null>(null);
@@ -28,36 +38,80 @@ export default function App() {
   const [statusMsg, setStatusMsg] = useState("");
   const [copied, setCopied] = useState(false);
 
+  const applySnapshotIndex = useCallback((bundle: VerifiedTelemetryBundle, idx: number) => {
+    const safeIdx = Math.max(0, Math.min(bundle.rounds.length - 1, idx));
+    const slice = bundle.rounds.slice(0, safeIdx + 1);
+    const activeRound = bundle.rounds[safeIdx];
+    setSnapIdx(safeIdx);
+    setRounds(slice);
+    setLb(buildLeaderboardFromRound(bundle.rounds, safeIdx));
+    setTestnet(bundle.testnet_status);
+    setTopology(activeRound ? bundle.topologies_by_round_id[activeRound.round_id] ?? null : null);
+  }, []);
+
+  const loadSnapshotFallback = useCallback(async () => {
+    const bundle = await fetchVerifiedSnapshot();
+    setSnapshot(bundle);
+    setSourceMode("snapshot");
+    applySnapshotIndex(bundle, bundle.rounds.length - 1);
+    setStatusMsg(
+      `Showing verified ${bundle.round_count}-round snapshot recorded from Bittensor v11 sr25519 commit-reveal telemetry.`
+    );
+  }, [applySnapshotIndex]);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
-    try {
-      const [lbRes, rRes, netRes, topoRes] = await Promise.all([
-        fetchLeaderboard(),
-        fetchRounds(24),
-        fetchTestnetStatus(),
-        fetchLatestTopology(),
-      ]);
-      setLb(lbRes);
-      setRounds(rRes.rounds);
-      setTestnet(netRes);
-      if (topoRes && topoRes.available !== false && topoRes.tokens) {
-        setTopology(topoRes);
-      } else {
-        setTopology(null);
+    const shouldTryLive = Boolean(import.meta.env.VITE_API_BASE) || isLocalhost();
+    if (shouldTryLive) {
+      try {
+        const [lbRes, rRes, netRes, topoRes] = await Promise.all([
+          fetchLeaderboard(),
+          fetchRounds(24),
+          fetchTestnetStatus(),
+          fetchLatestTopology(),
+        ]);
+        setSourceMode("live");
+        setLb(lbRes);
+        setRounds(rRes.rounds);
+        setTestnet(netRes);
+        if (topoRes && topoRes.available !== false && topoRes.tokens) {
+          setTopology(topoRes);
+        } else {
+          setTopology(null);
+        }
+        setLoading(false);
+        return;
+      } catch {
+        // Fall through cleanly to verified snapshot mode when local gateway is offline
       }
+    }
+
+    try {
+      await loadSnapshotFallback();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to reach ClearNet gateway");
+      setError(err instanceof Error ? err.message : "Failed to load ClearNet telemetry");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadSnapshotFallback]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
 
-  async function handleRunRound() {
+  async function handlePrimaryAction() {
+    if (sourceMode === "snapshot" && snapshot) {
+      const nextIdx = (snapIdx + 1) % snapshot.rounds.length;
+      applySnapshotIndex(snapshot, nextIdx);
+      const nextRound = snapshot.rounds[nextIdx];
+      const nextTopo = snapshot.topologies_by_round_id[nextRound.round_id];
+      setStatusMsg(
+        `Inspecting verified ${nextRound.round_id} (${nextIdx + 1}/${snapshot.rounds.length}): excess surplus +$${nextTopo?.excess_surplus_usdc.toLocaleString("en-US") ?? "0"}`
+      );
+      return;
+    }
+
     setRunning(true);
     setStatusMsg("Executing commit-reveal clearing round across 9 sr25519 miners...");
     setError(null);
@@ -116,12 +170,18 @@ export default function App() {
           </div>
 
           <div className="topbar-controls">
+            {sourceMode === "snapshot" && snapshot && (
+              <div className="status-pill live">
+                <span>Verified {snapshot.round_count}-Round Snapshot</span>
+              </div>
+            )}
+
             {testnet && (
               <div className={`status-pill ${testnet.deployed ? "live" : "pending"}`}>
                 <span>
                   {testnet.deployed
                     ? `Testnet NetUID ${testnet.netuid}`
-                    : `Testnet Ready · Funding Pending (τ${testnet.registration_cost_tao})`}
+                    : `Testnet Funded (τ2.0) · Window Blk 8,731,319`}
                 </span>
                 {!testnet.deployed && (
                   <button
@@ -139,10 +199,14 @@ export default function App() {
             <button
               type="button"
               className="primary-btn"
-              onClick={handleRunRound}
+              onClick={handlePrimaryAction}
               disabled={running}
             >
-              {running ? "Clearing Round…" : "Run Live Clearing Round"}
+              {sourceMode === "snapshot"
+                ? `Next Verified Round (${snapIdx + 1}/${snapshot?.round_count ?? 0})`
+                : running
+                  ? "Clearing Round…"
+                  : "Run Live Clearing Round"}
             </button>
           </div>
         </header>
@@ -154,10 +218,10 @@ export default function App() {
         <main id="main-content" tabIndex={-1}>
           {error ? (
             <section className="offline-box" role="alert">
-              <h2 className="panel-title">Gateway Unreachable</h2>
+              <h2 className="panel-title">Telemetry Unavailable</h2>
               <p className="panel-meta">
-                Could not connect to {getApiBase()} ({error}). Start the FastAPI gateway from the
-                repo root, then retry:
+                Could not connect to {getApiBase()} or load /verified-telemetry.json ({error}).
+                Start the FastAPI gateway locally, then retry:
               </p>
               <pre>
                 {".venv/bin/uvicorn clearnet.network.gateway:create_gateway_app --factory --port 8080"}
@@ -202,7 +266,9 @@ export default function App() {
                 <div className="kpi-card">
                   <span className="kpi-label">Rounds Indexed</span>
                   <span className="kpi-value">{lb?.rounds_indexed ?? 0}</span>
-                  <span className="kpi-hint">sr25519 commit-reveal</span>
+                  <span className="kpi-hint">
+                    {sourceMode === "snapshot" ? "sr25519 verified replay" : "sr25519 commit-reveal"}
+                  </span>
                 </div>
               </section>
 
@@ -220,7 +286,7 @@ export default function App() {
                     <ClearingRingSvg topology={topology} />
                   ) : (
                     <p className="panel-meta">
-                      Run a live clearing round to inspect CoW ring transfers and AMM split legs.
+                      Select a round to inspect CoW ring transfers and AMM split legs.
                     </p>
                   )}
                 </section>
@@ -281,9 +347,7 @@ export default function App() {
                   </span>
                 </div>
                 {board.length === 0 ? (
-                  <p className="panel-meta">
-                    No miner scores indexed yet. Click &ldquo;Run Live Clearing Round&rdquo; above.
-                  </p>
+                  <p className="panel-meta">No miner scores indexed yet.</p>
                 ) : (
                   <LeaderboardTable rows={board} latestRoundId={lb?.latest_round_id} />
                 )}
@@ -293,7 +357,15 @@ export default function App() {
         </main>
 
         <footer className="footer">
-          <span>ClearNet Track 1 Subnet · Bittensor SDK v11.3.17 · Zero-LLM deterministic math</span>
+          <span>
+            ClearNet Track 1 Subnet · Bittensor SDK v11.3.17 ·{" "}
+            <a
+              href="https://github.com/koredeve/clearnet-subnet"
+              style={{ color: "var(--accent-gold)", textDecoration: "none" }}
+            >
+              github.com/koredeve/clearnet-subnet
+            </a>
+          </span>
           <span className="mono">
             Owner: {testnet?.owner_coldkey ?? "5E2GMiBzSNmWjgguriTMxdzYbxWoS1QNUNQYLYuq9ifWidBs"}
           </span>

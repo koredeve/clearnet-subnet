@@ -110,20 +110,32 @@ export function ClearingRingSvg({ topology }: { topology: TopologyResponse }) {
             );
           })}
 
-          {/* Center summary stamp */}
+          {/* Center summary stamp with opaque ledger backing */}
+          <rect
+            x={cx - 64}
+            y={cy - 24}
+            width="128"
+            height="48"
+            rx="8"
+            fill="var(--bg-canvas)"
+            fillOpacity="0.96"
+            stroke="var(--accent-gold)"
+            strokeOpacity="0.55"
+            strokeWidth="1"
+          />
           <text
             x={cx}
-            y={cy - 8}
+            y={cy - 6}
             textAnchor="middle"
             fill="var(--ink-muted)"
-            fontSize="10"
+            fontSize="9.5"
             fontFamily="var(--font-mono)"
           >
             COW MATCHED
           </text>
           <text
             x={cx}
-            y={cy + 12}
+            y={cy + 14}
             textAnchor="middle"
             fill="var(--accent-gold)"
             fontSize="16"
