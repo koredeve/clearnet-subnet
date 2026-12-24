@@ -1,0 +1,296 @@
+"""ClearNet incentive mechanism: excess surplus, latency taper, Sybil penalty, EMA + slash."""
+
+from __future__ import annotations
+
+from collections import Counter
+from typing import Callable
+
+from pydantic import BaseModel, Field
+
+from clearnet.engine.types import BatchProblem, ExecutionPlan
+from clearnet.engine.verifier import USDC_MICRO, verify_plan
+from .canonical import fingerprint_plan, verify_commitment
+
+U16_MAX = 65_535
+
+
+class MinerSubmission(BaseModel):
+    uid: int
+    hotkey: str
+    commit_hash: str | None = None
+    commit_latency_ms: float = 0.0
+    reveal_plan: ExecutionPlan | None = None
+    reveal_salt: str | None = None
+    reveal_latency_ms: float = 0.0
+    signature_valid: bool = True
+
+
+class MinerScoreDetail(BaseModel):
+    uid: int
+    hotkey: str
+    valid: bool
+    slashed: bool
+    reason: str
+    gross_surplus_usdc: float = 0.0
+    gas_cost_usdc: float = 0.0
+    net_surplus_usdc: float = 0.0
+    excess_surplus_usdc: float = 0.0
+    cow_volume_usdc: float = 0.0
+    amm_volume_usdc: float = 0.0
+    filled_intents: int = 0
+    commit_latency_ms: float = 0.0
+    latency_multiplier: float = 0.0
+    cluster_fingerprint: str | None = None
+    cluster_size: int = 1
+    sybil_penalty: float = 1.0
+    raw_score: float = 0.0
+    round_norm_score: float = 0.0
+    ema_score: float = 0.0
+
+
+class RoundScoringResult(BaseModel):
+    round_id: str
+    baseline_surplus_usdc: float
+    baseline_net_surplus_micro: int
+    details: list[MinerScoreDetail] = Field(default_factory=list)
+    weights: dict[int, float] = Field(default_factory=dict)
+
+
+class IncentiveMechanism:
+    """Anti-gaming incentive mechanism for ClearNet batch clearing auctions.
+
+    Properties:
+    - Baseline surplus floor: miners must strictly beat the validator's built-in
+      BaselineGreedySolver (single-hop sequential greedy) to earn positive score.
+    - Commit-reveal enforcement: missing commit, tampered reveal, invalid signature,
+      or timeout triggers immediate slash (0 round score + multiplicative EMA decay).
+    - Super-linear Sybil copy penalty: cloning a plan across k UIDs divides each
+      copy's score by k**sybil_exponent (default 1.5), making Sybil splitting strictly
+      emission-negative compared to operating 1 honest miner.
+    - Latency taper: full multiplier up to target_latency_ms, linear taper to 0.5 at commit_sla_ms.
+    - Rolling EMA with multiplicative slash: rewards sustained surplus and rapidly zeroes cheaters.
+    """
+
+    def __init__(
+        self,
+        baseline_solver_fn: Callable[[BatchProblem], ExecutionPlan],
+        alpha: float = 0.25,
+        slash_penalty: float = 0.35,
+        sybil_exponent: float = 1.5,
+        target_latency_ms: float = 1_500.0,
+        commit_sla_ms: float = 5_000.0,
+        reveal_sla_ms: float = 3_000.0,
+    ) -> None:
+        self.baseline_solver_fn = baseline_solver_fn
+        self.alpha = alpha
+        self.slash_penalty = slash_penalty
+        self.sybil_exponent = sybil_exponent
+        self.target_latency_ms = target_latency_ms
+        self.commit_sla_ms = commit_sla_ms
+        self.reveal_sla_ms = reveal_sla_ms
+        self.ema_scores: dict[int, float] = {}
+
+    def _latency_multiplier(self, latency_ms: float) -> float:
+        if latency_ms <= self.target_latency_ms:
+            return 1.0
+        if latency_ms >= self.commit_sla_ms:
+            return 0.5
+        span = max(1.0, self.commit_sla_ms - self.target_latency_ms)
+        frac = (latency_ms - self.target_latency_ms) / span
+        return 1.0 - 0.5 * frac
+
+    def score_round(
+        self,
+        problem: BatchProblem,
+        submissions: list[MinerSubmission],
+    ) -> RoundScoringResult:
+        # Compute validator baseline floor
+        baseline_plan = self.baseline_solver_fn(problem)
+        baseline_ver = verify_plan(problem, baseline_plan)
+        baseline_net_micro = baseline_ver.net_surplus_usdc if baseline_ver.valid else 0
+
+        details: list[MinerScoreDetail] = []
+        valid_fps: list[str] = []
+
+        # Pass 1: cryptographic, SLA, commit-reveal, and deterministic plan verification
+        for sub in submissions:
+            if not sub.signature_valid:
+                details.append(
+                    MinerScoreDetail(
+                        uid=sub.uid,
+                        hotkey=sub.hotkey,
+                        valid=False,
+                        slashed=True,
+                        reason="invalid_signature",
+                        commit_latency_ms=sub.commit_latency_ms,
+                    )
+                )
+                continue
+
+            if not sub.commit_hash:
+                details.append(
+                    MinerScoreDetail(
+                        uid=sub.uid,
+                        hotkey=sub.hotkey,
+                        valid=False,
+                        slashed=True,
+                        reason="missing_commit",
+                        commit_latency_ms=sub.commit_latency_ms,
+                    )
+                )
+                continue
+
+            if sub.commit_latency_ms > self.commit_sla_ms:
+                details.append(
+                    MinerScoreDetail(
+                        uid=sub.uid,
+                        hotkey=sub.hotkey,
+                        valid=False,
+                        slashed=True,
+                        reason="commit_timeout",
+                        commit_latency_ms=sub.commit_latency_ms,
+                    )
+                )
+                continue
+
+            if sub.reveal_plan is None or not sub.reveal_salt:
+                details.append(
+                    MinerScoreDetail(
+                        uid=sub.uid,
+                        hotkey=sub.hotkey,
+                        valid=False,
+                        slashed=True,
+                        reason="missing_reveal",
+                        commit_latency_ms=sub.commit_latency_ms,
+                    )
+                )
+                continue
+
+            if sub.reveal_latency_ms > self.reveal_sla_ms:
+                details.append(
+                    MinerScoreDetail(
+                        uid=sub.uid,
+                        hotkey=sub.hotkey,
+                        valid=False,
+                        slashed=True,
+                        reason="reveal_timeout",
+                        commit_latency_ms=sub.commit_latency_ms,
+                    )
+                )
+                continue
+
+            if not verify_commitment(
+                sub.reveal_plan,
+                sub.reveal_salt,
+                sub.hotkey,
+                problem.round_id,
+                sub.commit_hash,
+            ):
+                details.append(
+                    MinerScoreDetail(
+                        uid=sub.uid,
+                        hotkey=sub.hotkey,
+                        valid=False,
+                        slashed=True,
+                        reason="commit_mismatch",
+                        commit_latency_ms=sub.commit_latency_ms,
+                    )
+                )
+                continue
+
+            ver = verify_plan(problem, sub.reveal_plan)
+            if not ver.valid:
+                details.append(
+                    MinerScoreDetail(
+                        uid=sub.uid,
+                        hotkey=sub.hotkey,
+                        valid=False,
+                        slashed=True,
+                        reason=f"invalid_plan:{ver.reason}",
+                        commit_latency_ms=sub.commit_latency_ms,
+                    )
+                )
+                continue
+
+            fp = fingerprint_plan(sub.reveal_plan)
+            excess_micro = max(0, ver.net_surplus_usdc - baseline_net_micro)
+            lat_mult = self._latency_multiplier(sub.commit_latency_ms)
+
+            if excess_micro > 0:
+                valid_fps.append(fp)
+
+            details.append(
+                MinerScoreDetail(
+                    uid=sub.uid,
+                    hotkey=sub.hotkey,
+                    valid=True,
+                    slashed=False,
+                    reason="ok" if excess_micro > 0 else "below_or_equal_baseline",
+                    gross_surplus_usdc=ver.gross_surplus_usdc / USDC_MICRO,
+                    gas_cost_usdc=ver.gas_cost_usdc / USDC_MICRO,
+                    net_surplus_usdc=ver.net_surplus_usdc / USDC_MICRO,
+                    excess_surplus_usdc=excess_micro / USDC_MICRO,
+                    cow_volume_usdc=ver.cow_volume_usdc / USDC_MICRO,
+                    amm_volume_usdc=ver.amm_volume_usdc / USDC_MICRO,
+                    filled_intents=ver.filled_intents,
+                    commit_latency_ms=sub.commit_latency_ms,
+                    latency_multiplier=lat_mult,
+                    cluster_fingerprint=fp,
+                )
+            )
+
+        # Pass 2: Sybil / duplicate-cluster super-linear penalty (1 / k**sybil_exponent)
+        cluster_counts = Counter(valid_fps)
+        total_raw = 0.0
+        for d in details:
+            if d.valid and d.excess_surplus_usdc > 0 and d.cluster_fingerprint is not None:
+                k = max(1, cluster_counts[d.cluster_fingerprint])
+                penalty = 1.0 / (k**self.sybil_exponent)
+                d.cluster_size = k
+                d.sybil_penalty = penalty
+                d.raw_score = d.excess_surplus_usdc * d.latency_multiplier * penalty
+                total_raw += d.raw_score
+
+        # Pass 3: Round normalization & EMA + multiplicative slash update
+        for d in details:
+            prev_ema = self.ema_scores.get(d.uid, 0.0)
+            if d.slashed:
+                new_ema = prev_ema * (1.0 - self.slash_penalty)
+                if new_ema < 1e-9:
+                    new_ema = 0.0
+                d.round_norm_score = 0.0
+            else:
+                norm = (d.raw_score / total_raw) if total_raw > 0 else 0.0
+                d.round_norm_score = norm
+                new_ema = (1.0 - self.alpha) * prev_ema + self.alpha * norm
+                if new_ema < 1e-9:
+                    new_ema = 0.0
+            self.ema_scores[d.uid] = new_ema
+            d.ema_score = new_ema
+
+        return RoundScoringResult(
+            round_id=problem.round_id,
+            baseline_surplus_usdc=baseline_net_micro / USDC_MICRO,
+            baseline_net_surplus_micro=baseline_net_micro,
+            details=details,
+            weights=self.normalized_weights(),
+        )
+
+    def normalized_weights(self) -> dict[int, float]:
+        """Return L1-normalized EMA weights summing to 1.0 (or all zeros if no positive EMA)."""
+        total = sum(v for v in self.ema_scores.values() if v > 0.0)
+        if total <= 0.0:
+            return {uid: 0.0 for uid in self.ema_scores}
+        return {uid: (v / total if v > 0.0 else 0.0) for uid, v in sorted(self.ema_scores.items())}
+
+    def u16_weights(self) -> tuple[list[int], list[int]]:
+        """Convert normalized weights to Bittensor u16 integer weight vectors."""
+        norm = self.normalized_weights()
+        uids: list[int] = []
+        weights: list[int] = []
+        for uid, w in sorted(norm.items()):
+            w_u16 = int(round(w * U16_MAX))
+            if w_u16 > 0:
+                uids.append(uid)
+                weights.append(min(U16_MAX, w_u16))
+        return uids, weights

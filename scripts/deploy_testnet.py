@@ -1,0 +1,314 @@
+"""Safe Bittensor Testnet v11 deployment script for ClearNet (defaults to --dry-run)."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import bittensor as bt
+from bittensor.wallet import Wallet
+
+
+def _parse_tao(raw: Any) -> float:
+    if hasattr(raw, "tao"):
+        return float(raw.tao)
+    text = str(raw).replace("τ", "").replace('"', "").replace(",", "").strip()
+    m = re.search(r"-?\d+(?:\.\d+)?", text)
+    return float(m.group(0)) if m else 0.0
+
+
+def _btcli_json(network: str, *args: str) -> Any:
+    btcli_path = ROOT / ".venv" / "bin" / "btcli"
+    exe = str(btcli_path) if btcli_path.exists() else "btcli"
+    proc = subprocess.run(
+        [exe, "-n", network, *args, "--json"],
+        capture_output=True,
+        text=True,
+        timeout=45,
+        check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def _query_registration_cost(network: str) -> float:
+    try:
+        return _parse_tao(_btcli_json(network, "query", "subnet-registration-cost"))
+    except Exception:
+        return 1.0
+
+
+def _result_record(res: Any) -> dict[str, Any]:
+    d = res.to_dict() if hasattr(res, "to_dict") else {}
+    return {
+        "extrinsic_id": str(getattr(res, "extrinsic_id", None) or d.get("extrinsic_id") or "") or None,
+        "block_hash": str(getattr(res, "block_hash", None) or d.get("block_hash") or "") or None,
+        "explorer_url": str(getattr(res, "explorer_url", None) or d.get("explorer_url") or "") or None,
+        "fee": str(getattr(res, "fee", None) or d.get("fee") or "") or None,
+        "message": str(getattr(res, "message", None) or d.get("message") or "") or None,
+        "error": str(getattr(res, "error", None) or d.get("error") or "") or None,
+        "raw": {k: str(v) for k, v in d.items()} if isinstance(d, dict) else {},
+    }
+
+
+def _find_netuid_from_result_or_chain(res: Any, network: str, owner_ss58: str) -> int | None:
+    rec = _result_record(res)
+    raw = rec.get("raw", {})
+    if "netuid" in raw:
+        try:
+            return int(raw["netuid"])
+        except ValueError:
+            pass
+    msg = rec.get("message") or ""
+    m = re.search(r"netuid[^\d]*(\d+)", msg, re.IGNORECASE)
+    if m:
+        return int(m.group(1))
+    # Fallback: query subnets on-chain matching owner_ss58
+    try:
+        subnets = _btcli_json(network, "query", "subnets")
+        if isinstance(subnets, list):
+            matches = [
+                int(s["netuid"])
+                for s in subnets
+                if isinstance(s, dict) and s.get("owner") == owner_ss58 and "netuid" in s
+            ]
+            if matches:
+                return max(matches)
+    except Exception:
+        pass
+    return None
+
+
+def _registered_hotkeys(sub: bt.Subtensor, netuid: int) -> set[str]:
+    try:
+        mg = sub.read("metagraph", netuid=netuid)
+        if mg is None:
+            return set()
+        neurons = getattr(mg, "neurons", None)
+        if neurons is None and isinstance(mg, dict):
+            neurons = mg.get("neurons", [])
+        out: set[str] = set()
+        for n in neurons or []:
+            hk = n.get("hotkey") if isinstance(n, dict) else getattr(n, "hotkey", None)
+            if hk:
+                out.add(str(hk))
+        return out
+    except Exception:
+        return set()
+
+
+def _parse_money(amount_tao: float) -> Any:
+    if hasattr(bt, "tao"):
+        return bt.tao(amount_tao)
+    return amount_tao
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Deploy ClearNet subnet onto Bittensor Testnet (v11).")
+    parser.add_argument("--network", default="test")
+    parser.add_argument("--owner", default="clearnet_test_owner")
+    parser.add_argument("--validator", default="clearnet_test_validator")
+    parser.add_argument("--miners", default="clearnet_test_miner1,clearnet_test_miner2")
+    parser.add_argument("--hotkey", default="default")
+    parser.add_argument("--dry-run", action="store_true", help="Run pre-flight checks only (default)")
+    parser.add_argument("--execute", action="store_true", help="Broadcast live testnet transactions")
+    args = parser.parse_args()
+    if args.dry_run and args.execute:
+        parser.error("Pass either --dry-run or --execute, not both.")
+
+    owner_w = Wallet(name=args.owner, hotkey=args.hotkey)
+    val_w = Wallet(name=args.validator, hotkey=args.hotkey)
+    miner_names = [m.strip() for m in args.miners.split(",") if m.strip()]
+    miner_wallets = [(m, Wallet(name=m, hotkey=args.hotkey)) for m in miner_names]
+
+    sub = bt.Subtensor(network=args.network)
+    reg_cost = _query_registration_cost(args.network)
+    required_tao = reg_cost + 0.5
+
+    owner_ss58 = owner_w.coldkeypub.ss58_address
+    val_hotkey = val_w.hotkeypub.ss58_address
+    owner_bal = _parse_tao(sub.read("balance", coldkey_ss58=owner_ss58))
+
+    rows: list[tuple[str, str, str, float]] = [
+        ("owner", owner_ss58, "(owner coldkey)", owner_bal),
+        (
+            "validator",
+            val_w.coldkeypub.ss58_address,
+            val_hotkey,
+            _parse_tao(sub.read("balance", coldkey_ss58=val_w.coldkeypub.ss58_address)),
+        ),
+    ]
+    for m_name, mw in miner_wallets:
+        rows.append(
+            (
+                m_name,
+                mw.coldkeypub.ss58_address,
+                mw.hotkeypub.ss58_address,
+                _parse_tao(sub.read("balance", coldkey_ss58=mw.coldkeypub.ss58_address)),
+            )
+        )
+
+    print(f"\n=== ClearNet Bittensor Pre-Flight ({args.network}) ===")
+    print(f"Subnet registration cost : τ{reg_cost:.6f}")
+    print(f"Recommended owner balance: τ{required_tao:.6f}")
+    print(f"Mode                     : {'LIVE EXECUTE' if args.execute else 'DRY-RUN'}\n")
+    print(f"{'Role':<20} {'Coldkey SS58':<50} {'Balance':>12}")
+    print("-" * 86)
+    for role, ck, _hk, bal in rows:
+        print(f"{role:<20} {ck:<50} τ{bal:>10.6f}")
+    print()
+
+    if not args.execute:
+        if owner_bal < required_tao:
+            print(f"[NEXT ACTION] Request ≥{required_tao:.1f} Testnet TAO for owner coldkey:")
+            print(f"  {owner_ss58}")
+            print("Then run: .venv/bin/python scripts/deploy_testnet.py --execute")
+        else:
+            print("Owner balance is sufficient. Ready to run with --execute.")
+        return
+
+    if owner_bal < required_tao:
+        print(
+            f"[BLOCKED] Insufficient owner balance: τ{owner_bal:.6f} < τ{required_tao:.6f}\n"
+            f"Fund {owner_ss58} via Bittensor Discord (#testnet) or hackathon Telegram "
+            "(https://t.me/+duYu3Ym-dNIwMzFl) and re-run with --execute."
+        )
+        raise SystemExit(2)
+
+    tx_log: dict[str, Any] = {}
+
+    # 1. Register subnet bound to validator hotkey (becomes UID 0 owner hotkey)
+    print(f"1/4 Registering ClearNet subnet (owner hotkey={val_hotkey})...")
+    reg_intent = bt.RegisterSubnet(hotkey_ss58=val_hotkey)
+    reg_plan = sub.plan(reg_intent, owner_w)
+    print(f"    plan fee={getattr(reg_plan, 'fee', 'n/a')}")
+    reg_res = sub.execute(reg_intent, owner_w)
+    if hasattr(reg_res, "raise_for_failure"):
+        reg_res.raise_for_failure()
+    reg_rec = _result_record(reg_res)
+    netuid = _find_netuid_from_result_or_chain(reg_res, args.network, owner_ss58)
+    if netuid is None:
+        raise RuntimeError(f"RegisterSubnet succeeded but netuid could not be determined: {reg_rec!r}")
+    tx_log["register_subnet"] = {"netuid": netuid, **reg_rec}
+    print(f"    -> Registered NetUID {netuid} | ext={reg_rec['extrinsic_id']} | block={reg_rec['block_hash']}")
+
+    # 2. Check start schedule & attempt StartCall (graceful if activation delay is pending)
+    print(f"2/4 Checking start schedule & attempting StartCall for NetUID {netuid}...")
+    start_schedule = None
+    try:
+        start_schedule = _btcli_json(args.network, "query", "subnet-start-schedule", "--netuid", str(netuid))
+    except Exception as exc:
+        start_schedule = {"query_error": str(exc)}
+    try:
+        start_res = sub.execute(bt.StartCall(netuid=netuid), owner_w)
+        if hasattr(start_res, "raise_for_failure"):
+            start_res.raise_for_failure()
+        tx_log["start_call"] = {"status": "activated", "schedule": start_schedule, **_result_record(start_res)}
+        print("    -> Subnet activated.")
+    except Exception as exc:
+        tx_log["start_call"] = {
+            "status": "pending_activation_delay",
+            "schedule": start_schedule,
+            "detail": str(exc),
+        }
+        print(f"    -> Activation deferred (schedule={start_schedule}): {exc}")
+
+    # 3. Top up validator & miner coldkeys if low
+    print("3/4 Funding validator and miner coldkeys if < 0.1 TAO...")
+    fund_targets = [("validator", val_w)] + miner_wallets
+    tx_log["transfers"] = []
+    for role, target_w in fund_targets:
+        dest = target_w.coldkeypub.ss58_address
+        cur = _parse_tao(sub.read("balance", coldkey_ss58=dest))
+        if cur < 0.1:
+            t_res = sub.execute(bt.Transfer(dest_ss58=dest, amount_tao=_parse_money(0.25)), owner_w)
+            if hasattr(t_res, "raise_for_failure"):
+                t_res.raise_for_failure()
+            t_rec = _result_record(t_res)
+            tx_log["transfers"].append({"role": role, "dest": dest, "amount_tao": 0.25, **t_rec})
+            print(f"    -> Funded {role} ({dest}) with τ0.25 | ext={t_rec['extrinsic_id']}")
+        else:
+            print(f"    -> {role} already holds τ{cur:.4f}")
+
+    # 4. Burned-register any hotkeys not already registered on netuid
+    print(f"4/4 Registering hotkeys on NetUID {netuid}...")
+    existing_hks = _registered_hotkeys(sub, netuid)
+    tx_log["neurons"] = []
+    for role, target_w in fund_targets:
+        hk = target_w.hotkeypub.ss58_address
+        if hk in existing_hks:
+            tx_log["neurons"].append(
+                {
+                    "role": role,
+                    "coldkey": target_w.coldkeypub.ss58_address,
+                    "hotkey": hk,
+                    "status": "already_registered",
+                }
+            )
+            print(f"    -> Skipping {role} hotkey {hk} (already registered on NetUID {netuid})")
+            continue
+        try:
+            b_res = sub.execute(bt.BurnedRegister(netuid=netuid, hotkey_ss58=hk), target_w)
+            if hasattr(b_res, "raise_for_failure"):
+                b_res.raise_for_failure()
+            b_rec = _result_record(b_res)
+            tx_log["neurons"].append(
+                {
+                    "role": role,
+                    "coldkey": target_w.coldkeypub.ss58_address,
+                    "hotkey": hk,
+                    "status": "registered",
+                    **b_rec,
+                }
+            )
+            print(f"    -> Registered {role} hotkey {hk} | ext={b_rec['extrinsic_id']}")
+        except Exception as exc:
+            tx_log["neurons"].append(
+                {
+                    "role": role,
+                    "coldkey": target_w.coldkeypub.ss58_address,
+                    "hotkey": hk,
+                    "status": "failed",
+                    "error": str(exc),
+                }
+            )
+            print(f"    -> Warning: failed to register {role} hotkey {hk}: {exc}")
+
+    out_path = ROOT / "data" / "testnet_deployment.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "deployed_at_utc": datetime.now(timezone.utc).isoformat(),
+        "network": args.network,
+        "netuid": netuid,
+        "owner_coldkey": owner_ss58,
+        "registration_cost_tao": reg_cost,
+        "wallets": {
+            "owner": {"coldkey": owner_ss58, "hotkey": None},
+            "validator": {
+                "coldkey": val_w.coldkeypub.ss58_address,
+                "hotkey": val_hotkey,
+            },
+            **{
+                m_name: {
+                    "coldkey": mw.coldkeypub.ss58_address,
+                    "hotkey": mw.hotkeypub.ss58_address,
+                }
+                for m_name, mw in miner_wallets
+            },
+        },
+        "transactions": tx_log,
+    }
+    out_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    print(f"\nDeployment record saved to {out_path}")
+
+
+if __name__ == "__main__":
+    main()

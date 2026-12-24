@@ -1,0 +1,393 @@
+"""ClearNet Consumer Gateway & Telemetry API (aggregators/wallets POST /v1/solve + live demo rounds)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+from clearnet.chain.subtensor import create_ephemeral_keypair, sign_message
+from clearnet.engine.generator import fetch_live_spot_prices, generate_batch
+from clearnet.engine.types import BatchProblem, ExecutionPlan, VerificationResult
+from clearnet.engine.verifier import USDC_MICRO, raw_to_usdc_micro, verify_plan
+from clearnet.network.miner_server import create_miner_app
+from clearnet.network.validator_node import MinerEndpoint, ValidatorEngine
+from clearnet.scoring.mechanism import IncentiveMechanism
+from clearnet.solvers.attacks import (
+    ConservationCheaterSolver,
+    DoubleSpendPoolSolver,
+    SybilCopierSolver,
+    TamperedRevealSolver,
+)
+from clearnet.solvers.baseline import BaselineGreedySolver
+from clearnet.solvers.cow_hybrid_solver import CowRingHybridSolver
+from clearnet.solvers.split_solver import MultiPoolSplitSolver
+
+DEFAULT_OWNER_COLDKEY = "5E2GMiBzSNmWjgguriTMxdzYbxWoS1QNUNQYLYuq9ifWidBs"
+DEFAULT_TESTNET_WALLETS: dict[str, dict[str, str | None]] = {
+    "owner": {"coldkey": DEFAULT_OWNER_COLDKEY, "hotkey": None},
+    "validator": {
+        "coldkey": "5CcJLpnsFMg92xaCRUJ7FHbgYyUCbgebnVqyveSVEp2EMiD9",
+        "hotkey": "5DtJvv5au6P7bGVypMtni881AxEkha9tHr9TeZAnuz9iTdAp",
+    },
+    "miner1": {
+        "coldkey": "5FsPkKZpiXR2yKCT3FtTNAuGR8L7x8qy7YidpFVJtdmBGESy",
+        "hotkey": "5D59Ze1nRrz4K5uxoj9f5gf8DeZoeVFUZ5HULrPYEYdiTk1b",
+    },
+    "miner2": {
+        "coldkey": "5GipEbegmq9Fgr6owWT5KdMGPWWjSiaBXfhGCyYCWjjY4orQ",
+        "hotkey": "5FKhKrNvGnJrLLgCDhz8c5tLPdcoW8beoVF3ntFjx715gTD4",
+    },
+}
+
+UID_SOLVER_NAMES: dict[int, str] = {
+    0: "baseline_greedy",
+    1: "multipool_split",
+    2: "cow_ring_hybrid",
+    3: "attack_conservation",
+    4: "attack_double_spend",
+    5: "attack_tamper_reveal",
+    6: "sybil_split_copy_a",
+    7: "sybil_split_copy_b",
+    8: "sybil_split_copy_c",
+}
+
+
+class SolveResponse(BaseModel):
+    plan: ExecutionPlan
+    verification: VerificationResult
+    baseline_net_surplus_usdc: float
+    excess_surplus_usdc: float
+
+
+def _read_jsonl(path: Path, limit: int = 50) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    lines = path.read_text(encoding="utf-8").strip().splitlines()
+    out: list[dict[str, Any]] = []
+    for line in lines[-limit:]:
+        if not line:
+            continue
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return out
+
+
+def _build_topology_payload(
+    problem: BatchProblem,
+    plan: ExecutionPlan,
+    ver: VerificationResult,
+    base_usdc: float,
+    miner_names: dict[int, str],
+) -> dict[str, Any]:
+    intent_map = {it.intent_id: it for it in problem.intents}
+    cow_usdc_rows: list[dict[str, Any]] = []
+    for tr in plan.cow_transfers:
+        tok = problem.tokens.get(tr.token)
+        usd = (
+            raw_to_usdc_micro(tr.amount, tok.decimals, tok.price_usdc) / USDC_MICRO
+            if tok
+            else 0.0
+        )
+        cow_usdc_rows.append(
+            {
+                "from_intent_id": tr.from_intent_id,
+                "to_intent_id": tr.to_intent_id,
+                "from_token": intent_map[tr.from_intent_id].token_in if tr.from_intent_id in intent_map else tr.token,
+                "to_token": intent_map[tr.to_intent_id].token_in if tr.to_intent_id in intent_map else "",
+                "token": tr.token,
+                "amount": str(tr.amount),
+                "amount_usdc": round(usd, 2),
+            }
+        )
+
+    amm_rows: list[dict[str, Any]] = []
+    for leg in plan.amm_legs:
+        tok = problem.tokens.get(leg.token_in)
+        usd = (
+            raw_to_usdc_micro(leg.amount_in, tok.decimals, tok.price_usdc) / USDC_MICRO
+            if tok
+            else 0.0
+        )
+        amm_rows.append(
+            {
+                "pool_id": leg.pool_id,
+                "pool_type": leg.pool_type,
+                "token_in": leg.token_in,
+                "token_out": leg.token_out,
+                "amount_in": str(leg.amount_in),
+                "expected_amount_out": str(leg.expected_amount_out),
+                "amount_usdc": round(usd, 2),
+            }
+        )
+
+    intents_rows: list[dict[str, Any]] = []
+    for it in problem.intents:
+        tok = problem.tokens.get(it.token_in)
+        usd = (
+            raw_to_usdc_micro(it.amount_in, tok.decimals, tok.price_usdc) / USDC_MICRO
+            if tok
+            else 0.0
+        )
+        intents_rows.append(
+            {
+                "intent_id": it.intent_id,
+                "user_id": it.user_id,
+                "token_in": it.token_in,
+                "token_out": it.token_out,
+                "amount_in": str(it.amount_in),
+                "amount_usdc": round(usd, 2),
+            }
+        )
+
+    cow_usdc = (ver.net_surplus_usdc / USDC_MICRO) if ver.valid else 0.0
+    return {
+        "round_id": problem.round_id,
+        "seed": problem.seed,
+        "tokens": {sym: {"symbol": t.symbol, "decimals": t.decimals, "price_usdc": t.price_usdc} for sym, t in problem.tokens.items()},
+        "intents": intents_rows,
+        "cow_transfers": cow_usdc_rows,
+        "amm_legs": amm_rows,
+        "baseline_surplus_usdc": round(base_usdc, 2),
+        "cow_surplus_usdc": round(cow_usdc, 2),
+        "excess_surplus_usdc": round(max(0.0, cow_usdc - base_usdc), 2),
+        "cow_volume_usdc": round(ver.cow_volume_usdc / USDC_MICRO, 2),
+        "amm_volume_usdc": round(ver.amm_volume_usdc / USDC_MICRO, 2),
+        "filled_intents": ver.filled_intents,
+        "total_intents": ver.total_intents,
+        "miner_names": {str(k): v for k, v in miner_names.items()},
+    }
+
+
+def _make_demo_endpoint(uid: int, name: str, solver: Any) -> MinerEndpoint:
+    kp = create_ephemeral_keypair()
+    miner_app = create_miner_app(
+        solver=solver,
+        hotkey_signer=lambda msg, k=kp: sign_message(k, msg),
+        hotkey_ss58=kp.ss58_address,
+    )
+    return MinerEndpoint(
+        uid=uid,
+        hotkey=kp.ss58_address,
+        name=name,
+        base_url=f"http://{name}.clearnet.local",
+        transport=httpx.ASGITransport(app=miner_app),
+    )
+
+
+def create_gateway_app(
+    telemetry_path: Path | str = "data/rounds.jsonl",
+    deployment_path: Path | str | None = None,
+) -> FastAPI:
+    app = FastAPI(title="ClearNet Consumer Gateway", version="0.2.0")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:4173",
+            "http://127.0.0.1:4173",
+        ],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    t_path = Path(telemetry_path)
+    d_path = Path(deployment_path) if deployment_path is not None else t_path.parent / "testnet_deployment.json"
+
+    flagship = CowRingHybridSolver(n_chunks=12)
+    baseline = BaselineGreedySolver()
+
+    # Lazy persistent state for interactive 9-miner demo rounds
+    state: dict[str, Any] = {
+        "validator": None,
+        "miner_names": dict(UID_SOLVER_NAMES),
+        "prices": None,
+        "round_counter": 0,
+        "latest_topology": None,
+    }
+
+    def _get_validator() -> ValidatorEngine:
+        if state["validator"] is None:
+            cow = CowRingHybridSolver(n_chunks=8)
+            split = MultiPoolSplitSolver(n_chunks=8)
+            base = BaselineGreedySolver()
+            miners = [
+                _make_demo_endpoint(0, "baseline_greedy", base),
+                _make_demo_endpoint(1, "multipool_split", split),
+                _make_demo_endpoint(2, "cow_ring_hybrid", cow),
+                _make_demo_endpoint(3, "attack_conservation", ConservationCheaterSolver(cow)),
+                _make_demo_endpoint(4, "attack_double_spend", DoubleSpendPoolSolver()),
+                _make_demo_endpoint(5, "attack_tamper_reveal", TamperedRevealSolver(cow)),
+                _make_demo_endpoint(6, "sybil_split_copy_a", SybilCopierSolver(split)),
+                _make_demo_endpoint(7, "sybil_split_copy_b", SybilCopierSolver(split)),
+                _make_demo_endpoint(8, "sybil_split_copy_c", SybilCopierSolver(split)),
+            ]
+            state["miner_names"] = {m.uid: m.name for m in miners}
+            mech = IncentiveMechanism(
+                baseline_solver_fn=BaselineGreedySolver().solve,
+                alpha=0.25,
+                slash_penalty=0.35,
+                sybil_exponent=1.5,
+            )
+            state["validator"] = ValidatorEngine(
+                miners=miners,
+                mechanism=mech,
+                telemetry_path=t_path,
+                verify_signatures=True,
+            )
+            existing = _read_jsonl(t_path, limit=500)
+            state["round_counter"] = len(existing)
+        return state["validator"]
+
+    def _get_prices() -> dict[str, float]:
+        if state["prices"] is None:
+            state["prices"] = fetch_live_spot_prices(timeout_s=2.0)
+        return state["prices"]
+
+    def _enrich_round(row: dict[str, Any]) -> dict[str, Any]:
+        names = state["miner_names"]
+        scoring = row.get("scoring", {})
+        details = scoring.get("details", [])
+        for d in details:
+            if "solver_name" not in d:
+                d["solver_name"] = names.get(int(d.get("uid", -1)), f"uid_{d.get('uid')}")
+        return row
+
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok", "service": "clearnet-gateway"}
+
+    @app.post("/v1/solve", response_model=SolveResponse)
+    async def solve(problem: BatchProblem) -> SolveResponse:
+        plan = flagship.solve(problem)
+        ver = verify_plan(problem, plan)
+        base_ver = verify_plan(problem, baseline.solve(problem))
+        base_usdc = (base_ver.net_surplus_usdc / USDC_MICRO) if base_ver.valid else 0.0
+        cur_usdc = (ver.net_surplus_usdc / USDC_MICRO) if ver.valid else 0.0
+        return SolveResponse(
+            plan=plan,
+            verification=ver,
+            baseline_net_surplus_usdc=round(base_usdc, 4),
+            excess_surplus_usdc=round(max(0.0, cur_usdc - base_usdc), 4),
+        )
+
+    @app.post("/v1/demo-round")
+    async def demo_round() -> dict[str, Any]:
+        validator = _get_validator()
+        state["round_counter"] += 1
+        idx = state["round_counter"]
+        seed = 2026_1224 + idx * 7919
+        problem = generate_batch(
+            round_id=f"round_{idx:03d}",
+            seed=seed,
+            live_prices=_get_prices(),
+        )
+        telemetry = await validator.run_round(problem, submit_weights=False)
+        cow_plan = CowRingHybridSolver(n_chunks=8).solve(problem)
+        cow_ver = verify_plan(problem, cow_plan)
+        topology = _build_topology_payload(
+            problem=problem,
+            plan=cow_plan,
+            ver=cow_ver,
+            base_usdc=telemetry.baseline_surplus_usdc,
+            miner_names=state["miner_names"],
+        )
+        state["latest_topology"] = topology
+        tel_dict = _enrich_round(telemetry.model_dump())
+        return {"telemetry": tel_dict, "topology": topology}
+
+    @app.get("/v1/latest-topology")
+    async def latest_topology() -> dict[str, Any]:
+        if state["latest_topology"] is not None:
+            return state["latest_topology"]
+        rows = _read_jsonl(t_path, limit=5)
+        if not rows:
+            return {"available": False, "detail": "No rounds recorded yet. Trigger POST /v1/demo-round."}
+        last = rows[-1]
+        seed = int(last.get("seed", 2026_1224))
+        round_id = str(last.get("round_id", "round_001"))
+        problem = generate_batch(round_id=round_id, seed=seed, live_prices=_get_prices())
+        cow_plan = CowRingHybridSolver(n_chunks=8).solve(problem)
+        cow_ver = verify_plan(problem, cow_plan)
+        base_usdc = float(last.get("baseline_surplus_usdc", 0.0))
+        topology = _build_topology_payload(
+            problem=problem,
+            plan=cow_plan,
+            ver=cow_ver,
+            base_usdc=base_usdc,
+            miner_names=state["miner_names"],
+        )
+        state["latest_topology"] = topology
+        return topology
+
+    @app.get("/v1/testnet-status")
+    async def testnet_status() -> dict[str, Any]:
+        if d_path.exists():
+            try:
+                data = json.loads(d_path.read_text(encoding="utf-8"))
+                return {"deployed": bool(data.get("netuid")), **data}
+            except json.JSONDecodeError:
+                pass
+        return {
+            "deployed": False,
+            "network": "test",
+            "netuid": None,
+            "owner_coldkey": DEFAULT_OWNER_COLDKEY,
+            "registration_cost_tao": 1.0,
+            "wallets": DEFAULT_TESTNET_WALLETS,
+        }
+
+    @app.get("/v1/rounds")
+    async def rounds(limit: int = 25) -> dict[str, Any]:
+        rows = [_enrich_round(r) for r in _read_jsonl(t_path, limit=max(1, min(limit, 200)))]
+        return {"count": len(rows), "rounds": rows}
+
+    @app.get("/v1/leaderboard")
+    async def leaderboard() -> dict[str, Any]:
+        rows = _read_jsonl(t_path, limit=500)
+        if not rows:
+            return {"rounds_indexed": 0, "leaderboard": []}
+        latest = _enrich_round(rows[-1])
+        scoring = latest.get("scoring", {})
+        details = scoring.get("details", [])
+        weights = scoring.get("weights", {})
+        names = state["miner_names"]
+        board = sorted(
+            (
+                {
+                    "uid": d["uid"],
+                    "solver_name": d.get("solver_name") or names.get(int(d["uid"]), f"uid_{d['uid']}"),
+                    "hotkey": d["hotkey"],
+                    "weight": weights.get(str(d["uid"]), weights.get(d["uid"], 0.0)),
+                    "ema_score": d.get("ema_score", 0.0),
+                    "last_valid": d.get("valid", False),
+                    "last_slashed": d.get("slashed", False),
+                    "cluster_size": d.get("cluster_size", 1),
+                    "sybil_penalty": d.get("sybil_penalty", 1.0),
+                    "last_excess_surplus_usdc": d.get("excess_surplus_usdc", 0.0),
+                    "last_cow_volume_usdc": d.get("cow_volume_usdc", 0.0),
+                    "last_latency_ms": d.get("commit_latency_ms", 0.0),
+                    "last_reason": d.get("reason", ""),
+                }
+                for d in details
+            ),
+            key=lambda x: x["weight"],
+            reverse=True,
+        )
+        return {
+            "rounds_indexed": len(rows),
+            "latest_round_id": latest.get("round_id"),
+            "baseline_surplus_usdc": latest.get("baseline_surplus_usdc", 0.0),
+            "leaderboard": board,
+        }
+
+    return app
