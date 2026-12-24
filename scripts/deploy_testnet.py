@@ -12,6 +12,11 @@ import sys
 import time
 from typing import Any
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(line_buffering=True)
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(line_buffering=True)
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
@@ -42,7 +47,14 @@ def _btcli_json(network: str, *args: str) -> Any:
     return json.loads(proc.stdout)
 
 
-def _query_registration_cost(network: str) -> float:
+def _query_registration_cost(sub: bt.Subtensor, network: str) -> float:
+    try:
+        val = sub.read("subnet_registration_cost")
+        parsed = _parse_tao(val)
+        if parsed > 0:
+            return parsed
+    except Exception:
+        pass
     return _parse_tao(_btcli_json(network, "query", "subnet-registration-cost"))
 
 
@@ -59,23 +71,48 @@ def _result_record(res: Any) -> dict[str, Any]:
     }
 
 
-def _find_netuid_from_result_or_chain(res: Any, network: str, owner_ss58: str) -> int | None:
-    rec = _result_record(res)
-    raw = rec.get("raw", {})
-    if "netuid" in raw:
+def _find_existing_owned_netuid(sub: bt.Subtensor, owner_ss58: str, scan_tail: int = 15) -> int | None:
+    """Scan recent netuids directly via subtensor metagraph to find one owned by owner_ss58."""
+    try:
+        tot = int(sub.query(("SubtensorModule", "TotalNetworks")))
+    except Exception:
+        return None
+    start = max(1, tot - scan_tail)
+    for n in range(tot - 1, start - 1, -1):
         try:
-            return int(raw["netuid"])
-        except ValueError:
-            pass
-    msg = rec.get("message") or ""
-    m = re.search(r"netuid[^\d]*(\d+)", msg, re.IGNORECASE)
-    if m:
-        return int(m.group(1))
-    # Fallback: scan recent subnets' metagraphs matching owner_coldkey
+            mg = sub.read("metagraph", netuid=n)
+            if isinstance(mg, dict) and mg.get("owner_coldkey") == owner_ss58:
+                return n
+        except Exception:
+            continue
+    return None
+
+
+def _find_netuid_from_result_or_chain(
+    sub: bt.Subtensor,
+    res: Any,
+    network: str,
+    owner_ss58: str,
+) -> int | None:
+    if res is not None:
+        rec = _result_record(res)
+        raw = rec.get("raw", {})
+        if "netuid" in raw:
+            try:
+                return int(raw["netuid"])
+            except ValueError:
+                pass
+        msg = rec.get("message") or ""
+        m = re.search(r"netuid[^\d]*(\d+)", msg, re.IGNORECASE)
+        if m:
+            return int(m.group(1))
+    owned = _find_existing_owned_netuid(sub, owner_ss58)
+    if owned is not None:
+        return owned
+    # Fallback: scan recent subnets via btcli if available
     try:
         subnets = _btcli_json(network, "query", "subnets")
         if isinstance(subnets, list):
-            sub = bt.Subtensor(network=network)
             for s in sorted(subnets, key=lambda x: int(x.get("netuid", 0)), reverse=True)[:15]:
                 n = s.get("netuid")
                 if n is None:
@@ -113,21 +150,188 @@ def _next_registration_slot(sub: bt.Subtensor) -> tuple[int, int, int]:
     return cur_blk, last_reg + rate_lim, last_netuid
 
 
-def _wait_until_slot(sub: bt.Subtensor, max_wait_s: int = 600) -> int:
-    """Wait tightly until global NetworkRateLimit block opens and return active block."""
-    deadline = time.monotonic() + max_wait_s
-    while True:
-        cur_blk, target_blk, last_netuid = _next_registration_slot(sub)
-        rem = target_blk - cur_blk
-        if rem <= 0:
-            return cur_blk
-        if time.monotonic() >= deadline:
-            raise TimeoutError(
-                f"Timed out waiting for slot at block {target_blk} (current={cur_blk}, last_netuid={last_netuid})"
+def _prepare_signed_register(
+    sub: bt.Subtensor,
+    reg_intent: bt.RegisterSubnet,
+    owner_w: Wallet,
+    tip_rao: int,
+) -> tuple[Any, bytes, Any]:
+    owner_ss58 = owner_w.coldkeypub.ss58_address
+    plan = sub.plan(reg_intent, owner_w)
+    unsigned = sub.prepare_call(plan.call, address=owner_ss58, period=128, tip=tip_rao)
+    sig = owner_w.coldkey.sign(unsigned.payload)
+    if len(sig) != 64:
+        raise RuntimeError(f"Expected 64-byte sr25519 signature, got {len(sig)} bytes")
+    return unsigned, sig, plan
+
+
+def _snipe_register_subnet(
+    network: str,
+    owner_w: Wallet,
+    val_hotkey: str,
+    tip_tao: float,
+    max_slots: int,
+    wait_for_slot: bool,
+) -> tuple[Any | None, bt.Subtensor]:
+    """Prepare, pre-sign with priority tip, stream blocks, and fire on block target-1."""
+    owner_ss58 = owner_w.coldkeypub.ss58_address
+    tip_rao = max(0, int(round(tip_tao * 1_000_000_000)))
+    reg_intent = bt.RegisterSubnet(hotkey_ss58=val_hotkey)
+
+    if not wait_for_slot:
+        sub = bt.Subtensor(network=network)
+        unsigned, sig, plan = _prepare_signed_register(sub, reg_intent, owner_w, tip_rao)
+        print(
+            f"    prepared RegisterSubnet: fee={getattr(plan, 'fee', 'n/a')}, "
+            f"nonce={unsigned.nonce}, tip_rao={tip_rao}"
+        )
+        res = sub.submit_signature(unsigned, sig, wait_for_inclusion=True, wait_for_finalization=True)
+        if hasattr(res, "raise_for_failure"):
+            res.raise_for_failure()
+        return res, sub
+
+    last_err: Exception | None = None
+    for slot_idx in range(max(1, max_slots)):
+        sub = bt.Subtensor(network=network)
+        while True:
+            try:
+                cur_blk, target_blk, last_netuid = _next_registration_slot(sub)
+            except Exception as exc:
+                print(f"    transient RPC query error during slot wait ({exc}); reconnecting in 10s...", flush=True)
+                time.sleep(10.0)
+                sub = bt.Subtensor(network=network)
+                continue
+            rem = target_blk - cur_blk
+            if rem <= 10:
+                break
+            sleep_s = min(60.0, max(5.0, (rem - 10) * 6.0))
+            print(
+                f"    [slot {slot_idx + 1}/{max_slots}] target_block={target_blk} "
+                f"(current={cur_blk}, rem={rem} blocks ~{rem * 12 / 60:.1f}m, last_netuid={last_netuid}); "
+                f"sleeping {sleep_s:.1f}s...",
+                flush=True,
             )
-        sleep_s = 1.5 if rem <= 2 else min(10.0, rem * 6.0)
-        print(f"    waiting for block {target_blk} (current={cur_blk}, rem={rem} blocks, sleep={sleep_s:.1f}s)...")
-        time.sleep(sleep_s)
+            time.sleep(sleep_s)
+
+        fresh_sub = bt.Subtensor(network=network)
+        owned = _find_existing_owned_netuid(fresh_sub, owner_ss58)
+        if owned is not None:
+            return None, fresh_sub
+
+        cur_blk, target_blk, last_netuid = _next_registration_slot(fresh_sub)
+        print(
+            f"    [slot {slot_idx + 1}/{max_slots}] Armed WebSocket header stream: "
+            f"current={cur_blk}, target={target_blk}, tip={tip_tao:.4f} TAO ({tip_rao} rao)",
+            flush=True,
+        )
+
+        prepared: tuple[Any, bytes, Any] | None = None
+        if cur_blk >= target_blk - 5:
+            prepared = _prepare_signed_register(fresh_sub, reg_intent, owner_w, tip_rao)
+            u0, _s0, _p0 = prepared
+            print(
+                f"    pre-signed RegisterSubnet: block={cur_blk}, target={target_blk}, "
+                f"nonce={u0.nonce}, era={u0.era}, tip_rao={tip_rao}",
+                flush=True,
+            )
+
+        try:
+            for hdr in fresh_sub.blocks():
+                blk_num = int(hdr.number)
+                print(f"    header block={blk_num} (target={target_blk})", flush=True)
+                if blk_num >= target_blk - 5 and prepared is None:
+                    prepared = _prepare_signed_register(fresh_sub, reg_intent, owner_w, tip_rao)
+                    u0, _s0, _p0 = prepared
+                    print(
+                        f"    pre-signed RegisterSubnet: block={blk_num}, target={target_blk}, "
+                        f"nonce={u0.nonce}, era={u0.era}, tip_rao={tip_rao}",
+                        flush=True,
+                    )
+
+                if blk_num < target_blk - 1:
+                    continue
+
+                if prepared is None:
+                    prepared = _prepare_signed_register(fresh_sub, reg_intent, owner_w, tip_rao)
+                unsigned, sig, _plan = prepared
+                ts = datetime.now(timezone.utc).isoformat()
+                print(
+                    f"    [FIRING @ {ts}] block_seen={blk_num}, target={target_blk}, "
+                    f"nonce={unsigned.nonce}, tip_rao={tip_rao}",
+                    flush=True,
+                )
+                try:
+                    res = fresh_sub.submit_signature(
+                        unsigned,
+                        sig,
+                        wait_for_inclusion=True,
+                        wait_for_finalization=True,
+                    )
+                    if hasattr(res, "raise_for_failure"):
+                        res.raise_for_failure()
+                    return res, fresh_sub
+                except Exception as exc:
+                    last_err = exc
+                    print(f"    submission failed at block={blk_num}: {exc}", flush=True)
+                    owned = _find_existing_owned_netuid(fresh_sub, owner_ss58)
+                    if owned is not None:
+                        return None, fresh_sub
+                    cur2, target2, last2 = _next_registration_slot(fresh_sub)
+                    if last2 == last_netuid:
+                        print(
+                            f"    slot still open (last_netuid={last2}); "
+                            "waiting for target block and running up to 3 rapid retries...",
+                            flush=True,
+                        )
+                        for retry in range(3):
+                            try:
+                                u_r, s_r, _ = _prepare_signed_register(fresh_sub, reg_intent, owner_w, tip_rao)
+                                if retry == 0 and int(fresh_sub.block) < target_blk:
+                                    for h2 in fresh_sub.blocks():
+                                        if int(h2.number) >= target_blk:
+                                            break
+                                res = fresh_sub.submit_signature(
+                                    u_r,
+                                    s_r,
+                                    wait_for_inclusion=True,
+                                    wait_for_finalization=True,
+                                )
+                                if hasattr(res, "raise_for_failure"):
+                                    res.raise_for_failure()
+                                return res, fresh_sub
+                            except Exception as retry_exc:
+                                last_err = retry_exc
+                                print(f"    rapid retry {retry + 1}/3 failed: {retry_exc}", flush=True)
+                                owned = _find_existing_owned_netuid(fresh_sub, owner_ss58)
+                                if owned is not None:
+                                    return None, fresh_sub
+                                _c3, _t3, last3 = _next_registration_slot(fresh_sub)
+                                if last3 > last_netuid:
+                                    print(
+                                        f"    slot {target_blk} was taken by another tx "
+                                        f"(last_netuid {last_netuid} -> {last3}); advancing to next slot.",
+                                        flush=True,
+                                    )
+                                    break
+                        break
+                    print(
+                        f"    slot {target_blk} was taken by another tx "
+                        f"(last_netuid {last_netuid} -> {last2}); advancing to next slot ({target2}).",
+                        flush=True,
+                    )
+                    break
+        except Exception as stream_exc:
+            last_err = stream_exc
+            print(f"    WebSocket block stream interrupted ({stream_exc}); checking ownership & retrying...", flush=True)
+            try:
+                chk_sub = bt.Subtensor(network=network)
+                if _find_existing_owned_netuid(chk_sub, owner_ss58) is not None:
+                    return None, chk_sub
+            except Exception:
+                pass
+            time.sleep(3.0)
+
+    raise RuntimeError(f"RegisterSubnet failed across {max_slots} slot(s): {last_err}")
 
 
 def main() -> None:
@@ -137,9 +341,12 @@ def main() -> None:
     parser.add_argument("--validator", default="clearnet_test_validator")
     parser.add_argument("--miners", default="clearnet_test_miner1,clearnet_test_miner2")
     parser.add_argument("--hotkey", default="default")
+    parser.add_argument("--tip-tao", type=float, default=0.10, help="Substrate priority tip in TAO (default: 0.10)")
+    parser.add_argument("--fund-tao", type=float, default=0.20, help="Funding per sub-wallet in TAO (default: 0.20)")
+    parser.add_argument("--max-slots", type=int, default=2, help="Consecutive 720-block slots to attempt (default: 2)")
     parser.add_argument("--dry-run", action="store_true", help="Run pre-flight checks only (default)")
     parser.add_argument("--execute", action="store_true", help="Broadcast live testnet transactions")
-    parser.add_argument("--wait-for-slot", action="store_true", help="Wait tightly for global NetworkRateLimit slot before RegisterSubnet")
+    parser.add_argument("--wait-for-slot", action="store_true", help="Stream blocks and fire pre-signed RegisterSubnet on target-1")
     args = parser.parse_args()
     if args.dry_run and args.execute:
         parser.error("Pass either --dry-run or --execute, not both.")
@@ -152,13 +359,13 @@ def main() -> None:
     fund_targets = [("validator", val_w)] + miner_wallets
 
     try:
-        reg_cost = _query_registration_cost(args.network)
+        reg_cost = _query_registration_cost(sub, args.network)
     except Exception as exc:
         print(f"[BLOCKED] Failed to query live subnet registration cost on '{args.network}': {exc}")
         raise SystemExit(2)
 
-    # Full budget: registration + top-ups for each target coldkey + fee buffer
-    required_tao = reg_cost + (0.25 * len(fund_targets)) + 0.15
+    # Full budget: registration + priority tip + top-ups for each target coldkey + fee buffer
+    required_tao = reg_cost + args.tip_tao + (args.fund_tao * len(fund_targets)) + 0.05
 
     owner_ss58 = owner_w.coldkeypub.ss58_address
     val_hotkey = val_w.hotkeypub.ss58_address
@@ -221,37 +428,25 @@ def main() -> None:
 
     tx_log: dict[str, Any] = dict(existing_deploy.get("transactions", {}))
 
-    # 1. Idempotent subnet registration (resume existing netuid if already deployed)
+    # 1. Idempotent subnet registration (resume existing netuid if already deployed or owned)
     netuid: int | None = existing_deploy.get("netuid")
+    if netuid is None:
+        netuid = _find_existing_owned_netuid(sub, owner_ss58)
     if netuid is not None:
         netuid = int(netuid)
-        print(f"1/4 Resuming existing deployment on NetUID {netuid} (skipping RegisterSubnet).")
+        print(f"1/5 Resuming existing deployment on NetUID {netuid} (skipping RegisterSubnet).")
     else:
-        if args.wait_for_slot:
-            _wait_until_slot(sub, max_wait_s=900)
-        print(f"1/4 Registering ClearNet subnet (owner hotkey={val_hotkey})...")
-        reg_intent = bt.RegisterSubnet(hotkey_ss58=val_hotkey)
-        reg_plan = sub.plan(reg_intent, owner_w)
-        print(f"    plan fee={getattr(reg_plan, 'fee', 'n/a')}")
-        reg_res = None
-        last_err: Exception | None = None
-        for attempt in range(4):
-            try:
-                reg_res = sub.execute(reg_intent, owner_w)
-                if hasattr(reg_res, "raise_for_failure"):
-                    reg_res.raise_for_failure()
-                break
-            except Exception as exc:
-                last_err = exc
-                if args.wait_for_slot and "rate limit" in str(exc).lower() and attempt < 3:
-                    print(f"    rate-limit on attempt {attempt + 1}, waiting 3s for next block...")
-                    time.sleep(3.0)
-                    continue
-                raise
-        if reg_res is None:
-            raise RuntimeError(f"RegisterSubnet failed: {last_err}")
-        reg_rec = _result_record(reg_res)
-        netuid = _find_netuid_from_result_or_chain(reg_res, args.network, owner_ss58)
+        print(f"1/5 Registering ClearNet subnet (owner hotkey={val_hotkey}, tip={args.tip_tao:.4f} TAO)...")
+        reg_res, sub = _snipe_register_subnet(
+            network=args.network,
+            owner_w=owner_w,
+            val_hotkey=val_hotkey,
+            tip_tao=args.tip_tao,
+            max_slots=args.max_slots,
+            wait_for_slot=args.wait_for_slot,
+        )
+        reg_rec = _result_record(reg_res) if reg_res is not None else {"status": "detected_on_chain"}
+        netuid = _find_netuid_from_result_or_chain(sub, reg_res, args.network, owner_ss58)
         if netuid is None:
             raise RuntimeError(f"RegisterSubnet succeeded but netuid could not be determined: {reg_rec!r}")
         tx_log["register_subnet"] = {"netuid": netuid, **reg_rec}
@@ -270,15 +465,18 @@ def main() -> None:
             ),
             encoding="utf-8",
         )
-        print(f"    -> Registered NetUID {netuid} | ext={reg_rec['extrinsic_id']} | block={reg_rec['block_hash']}")
+        print(
+            f"    -> Registered NetUID {netuid} | ext={reg_rec.get('extrinsic_id')} | "
+            f"block={reg_rec.get('block_hash')}"
+        )
 
-    # 2. Check start schedule & attempt StartCall (graceful if activation delay is pending)
-    print(f"2/4 Checking start schedule & attempting StartCall for NetUID {netuid}...")
-    start_schedule = None
+    # 2. Check start schedule (optional) & attempt StartCall
+    print(f"2/5 Checking start schedule & attempting StartCall for NetUID {netuid}...")
+    start_schedule: Any = None
     try:
         start_schedule = _btcli_json(args.network, "query", "subnet-start-schedule", "--netuid", str(netuid))
     except Exception as exc:
-        start_schedule = {"query_error": str(exc)}
+        start_schedule = {"optional_query_skipped": str(exc)}
     try:
         start_res = sub.execute(bt.StartCall(netuid=netuid), owner_w)
         if hasattr(start_res, "raise_for_failure"):
@@ -294,23 +492,23 @@ def main() -> None:
         print(f"    -> Activation deferred (schedule={start_schedule}): {exc}")
 
     # 3. Top up validator & miner coldkeys if low
-    print("3/4 Funding validator and miner coldkeys if < 0.1 TAO...")
+    print(f"3/5 Funding validator and miner coldkeys with τ{args.fund_tao:.2f} if < 0.1 TAO...")
     tx_log["transfers"] = list(tx_log.get("transfers", []))
     for role, target_w in fund_targets:
         dest = target_w.coldkeypub.ss58_address
         cur = _parse_tao(sub.read("balance", coldkey_ss58=dest))
         if cur < 0.1:
-            t_res = sub.execute(bt.Transfer(dest_ss58=dest, amount_tao=_parse_money(0.25)), owner_w)
+            t_res = sub.execute(bt.Transfer(dest_ss58=dest, amount_tao=_parse_money(args.fund_tao)), owner_w)
             if hasattr(t_res, "raise_for_failure"):
                 t_res.raise_for_failure()
             t_rec = _result_record(t_res)
-            tx_log["transfers"].append({"role": role, "dest": dest, "amount_tao": 0.25, **t_rec})
-            print(f"    -> Funded {role} ({dest}) with τ0.25 | ext={t_rec['extrinsic_id']}")
+            tx_log["transfers"].append({"role": role, "dest": dest, "amount_tao": args.fund_tao, **t_rec})
+            print(f"    -> Funded {role} ({dest}) with τ{args.fund_tao:.2f} | ext={t_rec['extrinsic_id']}")
         else:
             print(f"    -> {role} already holds τ{cur:.4f}")
 
     # 4. Burned-register any hotkeys not already registered on netuid
-    print(f"4/4 Registering hotkeys on NetUID {netuid}...")
+    print(f"4/5 Registering hotkeys on NetUID {netuid}...")
     existing_hks = _registered_hotkeys(sub, netuid)
     tx_log["neurons"] = []
     for role, target_w in fund_targets:
