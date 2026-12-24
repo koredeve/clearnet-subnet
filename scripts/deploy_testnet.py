@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -102,6 +103,33 @@ def _parse_money(amount_tao: float) -> Any:
     return amount_tao
 
 
+def _next_registration_slot(sub: bt.Subtensor) -> tuple[int, int, int]:
+    """Return (current_block, target_block, last_netuid) for global NetworkRateLimit."""
+    cur_blk = int(sub.block)
+    tot = int(sub.query(("SubtensorModule", "TotalNetworks")))
+    last_netuid = max(0, tot - 1)
+    last_reg = int(sub.query(("SubtensorModule", "NetworkRegisteredAt"), [last_netuid]))
+    rate_lim = int(sub.query(("SubtensorModule", "NetworkRateLimit")))
+    return cur_blk, last_reg + rate_lim, last_netuid
+
+
+def _wait_until_slot(sub: bt.Subtensor, max_wait_s: int = 600) -> int:
+    """Wait tightly until global NetworkRateLimit block opens and return active block."""
+    deadline = time.monotonic() + max_wait_s
+    while True:
+        cur_blk, target_blk, last_netuid = _next_registration_slot(sub)
+        rem = target_blk - cur_blk
+        if rem <= 0:
+            return cur_blk
+        if time.monotonic() >= deadline:
+            raise TimeoutError(
+                f"Timed out waiting for slot at block {target_blk} (current={cur_blk}, last_netuid={last_netuid})"
+            )
+        sleep_s = 1.5 if rem <= 2 else min(10.0, rem * 6.0)
+        print(f"    waiting for block {target_blk} (current={cur_blk}, rem={rem} blocks, sleep={sleep_s:.1f}s)...")
+        time.sleep(sleep_s)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Deploy ClearNet subnet onto Bittensor Testnet (v11).")
     parser.add_argument("--network", default="test")
@@ -111,6 +139,7 @@ def main() -> None:
     parser.add_argument("--hotkey", default="default")
     parser.add_argument("--dry-run", action="store_true", help="Run pre-flight checks only (default)")
     parser.add_argument("--execute", action="store_true", help="Broadcast live testnet transactions")
+    parser.add_argument("--wait-for-slot", action="store_true", help="Wait tightly for global NetworkRateLimit slot before RegisterSubnet")
     args = parser.parse_args()
     if args.dry_run and args.execute:
         parser.error("Pass either --dry-run or --execute, not both.")
@@ -198,13 +227,29 @@ def main() -> None:
         netuid = int(netuid)
         print(f"1/4 Resuming existing deployment on NetUID {netuid} (skipping RegisterSubnet).")
     else:
+        if args.wait_for_slot:
+            _wait_until_slot(sub, max_wait_s=900)
         print(f"1/4 Registering ClearNet subnet (owner hotkey={val_hotkey})...")
         reg_intent = bt.RegisterSubnet(hotkey_ss58=val_hotkey)
         reg_plan = sub.plan(reg_intent, owner_w)
         print(f"    plan fee={getattr(reg_plan, 'fee', 'n/a')}")
-        reg_res = sub.execute(reg_intent, owner_w)
-        if hasattr(reg_res, "raise_for_failure"):
-            reg_res.raise_for_failure()
+        reg_res = None
+        last_err: Exception | None = None
+        for attempt in range(4):
+            try:
+                reg_res = sub.execute(reg_intent, owner_w)
+                if hasattr(reg_res, "raise_for_failure"):
+                    reg_res.raise_for_failure()
+                break
+            except Exception as exc:
+                last_err = exc
+                if args.wait_for_slot and "rate limit" in str(exc).lower() and attempt < 3:
+                    print(f"    rate-limit on attempt {attempt + 1}, waiting 3s for next block...")
+                    time.sleep(3.0)
+                    continue
+                raise
+        if reg_res is None:
+            raise RuntimeError(f"RegisterSubnet failed: {last_err}")
         reg_rec = _result_record(reg_res)
         netuid = _find_netuid_from_result_or_chain(reg_res, args.network, owner_ss58)
         if netuid is None:
