@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 
 from clearnet.chain.subtensor import ChainClient
 from clearnet.engine.generator import fetch_live_spot_prices, generate_batch
-from clearnet.scoring.canonical import commitment_digest
+from clearnet.scoring.canonical import canonicalize_plan, compute_commitment
 from clearnet.scoring.mechanism import IncentiveMechanism, MinerSubmission
 from clearnet.solvers.baseline import BaselineGreedySolver
 from clearnet.solvers.cow_hybrid_solver import CowRingHybridSolver
@@ -57,7 +57,7 @@ def main() -> None:
         plan = solver.solve(problem)
         lat_ms = (time.perf_counter() - t0) * 1000.0
         salt = f"live-{round_id}-uid{neuron.uid}"
-        commit_hash = commitment_digest(round_id, neuron.hotkey, salt, plan)
+        commit_hash = compute_commitment(canonicalize_plan(plan), salt, neuron.hotkey, round_id)
         submissions.append(
             MinerSubmission(
                 uid=neuron.uid,
@@ -90,7 +90,7 @@ def main() -> None:
         "netuid": netuid,
         "round_id": round_id,
         "epoch_block": epoch_blk,
-        "baseline_surplus_usd": round_res.baseline_surplus_usd,
+        "baseline_surplus_usdc": round_res.baseline_surplus_usdc,
         "metagraph_neurons": [n.model_dump() for n in neurons],
         "weights_submitted": {str(k): v for k, v in weights.items()},
         "set_weights_result": submit_res.model_dump(),
