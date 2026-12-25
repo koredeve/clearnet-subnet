@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections import OrderedDict, defaultdict, deque
+import math
 import secrets
 import time
-from collections import OrderedDict
-from typing import Callable
+from typing import Any, Callable
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from clearnet.engine.types import BatchProblem, ExecutionPlan
@@ -64,30 +68,74 @@ def build_reveal_sign_bytes(
     return f"clearnet:reveal:{round_id}:{hotkey}:{salt}:".encode("utf-8") + canonical_plan
 
 
+def _sanitize_json_value(val: Any) -> Any:
+    if isinstance(val, float) and not math.isfinite(val):
+        return repr(val)
+    if isinstance(val, (str, int, float, bool)) or val is None:
+        return val
+    if isinstance(val, dict):
+        return {str(k): _sanitize_json_value(v) for k, v in val.items()}
+    if isinstance(val, (list, tuple)):
+        return [_sanitize_json_value(v) for v in val]
+    return str(val)
+
+
+def install_safe_validation_handler(app: FastAPI) -> None:
+    """Return strict 422 JSON even when validation errors echo non-finite float inputs."""
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_err_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": _sanitize_json_value(exc.errors())})
+
+
 def create_miner_app(
     solver: BaseSolver,
     hotkey_signer: Callable[[bytes], str],
     hotkey_ss58: str,
+    max_cache_entries: int = 512,
+    min_evict_ttl_s: float = 30.0,
+    max_commits_per_minute: int = 120,
 ) -> FastAPI:
     """Create a FastAPI miner app backed by any BaseSolver and sr25519 signer callable."""
     app = FastAPI(title=f"ClearNet Miner ({solver.name})", version="0.1.0")
-    round_cache: OrderedDict[tuple[str, str], tuple[ExecutionPlan, str, CommitResponse]] = OrderedDict()
-    max_cache_entries = 512
+    install_safe_validation_handler(app)
+    round_cache: OrderedDict[tuple[str, str], tuple[ExecutionPlan, str, CommitResponse, float]] = (
+        OrderedDict()
+    )
+    rate_windows: dict[str, deque[float]] = defaultdict(deque)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok", "solver": solver.name, "hotkey": hotkey_ss58}
 
     @app.post("/v1/commit", response_model=CommitResponse)
-    async def commit(problem: BatchProblem) -> CommitResponse:
+    async def commit(problem: BatchProblem, request: Request) -> CommitResponse:
+        now = time.monotonic()
+        client_ip = request.client.host if request.client else "unknown"
+        win = rate_windows[client_ip]
+        while win and now - win[0] > 60.0:
+            win.popleft()
+        if len(win) >= max_commits_per_minute:
+            raise HTTPException(status_code=429, detail="commit rate limit exceeded")
+        win.append(now)
+
         p_hash = problem_hash(problem)
         cache_key = (problem.round_id, p_hash)
         if cache_key in round_cache:
             round_cache.move_to_end(cache_key)
             return round_cache[cache_key][2]
 
+        if len(round_cache) >= max_cache_entries:
+            oldest_key, oldest_val = next(iter(round_cache.items()))
+            if now - oldest_val[3] < min_evict_ttl_s:
+                raise HTTPException(
+                    status_code=429,
+                    detail="commit cache full with active recent entries; retry after TTL",
+                )
+            round_cache.pop(oldest_key, None)
+
         t0 = time.perf_counter()
-        plan = solver.solve(problem)
+        plan = await asyncio.to_thread(solver.solve, problem)
         salt = secrets.token_hex(16)
         canon = canonicalize_plan(plan)
         commitment = compute_commitment(canon, salt, hotkey_ss58, problem.round_id)
@@ -103,14 +151,7 @@ def create_miner_app(
             signature=sig,
             solve_ms=round(solve_ms, 3),
         )
-
-        # Bound memory in long-running miners by evicting the least-recently-used cached entry.
-        # Never reject a new canonical problem merely because unrelated problems were
-        # posted for the same round_id (prevents predictable-round cache-fill DoS).
-        if len(round_cache) >= max_cache_entries:
-            round_cache.popitem(last=False)
-        round_cache[cache_key] = (plan, salt, resp)
-
+        round_cache[cache_key] = (plan, salt, resp, time.monotonic())
         return resp
 
     @app.post("/v1/reveal", response_model=RevealResponse)
@@ -133,7 +174,7 @@ def create_miner_app(
         if cached is None:
             raise HTTPException(status_code=404, detail=f"no commit found for round {req.round_id}")
         round_cache.move_to_end(cache_key)
-        plan, salt, _resp = cached
+        plan, salt, _resp, _created_at = cached
 
         # Adversarial attack hook: TamperedRevealSolver mutates its plan AFTER committing!
         if isinstance(solver, TamperedRevealSolver):

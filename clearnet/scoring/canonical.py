@@ -168,6 +168,28 @@ def intent_fill_overlap(plan_a: ExecutionPlan, plan_b: ExecutionPlan, tol: float
     return matches / len(keys)
 
 
+def amm_pair_vector(problem: BatchProblem, plan: ExecutionPlan) -> dict[str, int]:
+    """Pool-agnostic AMM flow per directed token pair in integer USDC micro-units."""
+    vec: dict[str, int] = {}
+    for leg in plan.amm_legs:
+        tok = problem.tokens.get(leg.token_in)
+        if tok is None:
+            continue
+        key = f"amm:{leg.token_in}->{leg.token_out}"
+        vec[key] = vec.get(key, 0) + raw_to_usdc_micro(leg.amount_in, tok.decimals, tok.price_usdc)
+    return vec
+
+
+def amm_leg_jaccard(plan_a: ExecutionPlan, plan_b: ExecutionPlan) -> float:
+    """Jaccard similarity over exact AMM leg tuples (intent, pool, pair, amount)."""
+    legs_a = {(l.intent_id, l.pool_id, l.token_in, l.token_out, l.amount_in) for l in plan_a.amm_legs}
+    legs_b = {(l.intent_id, l.pool_id, l.token_in, l.token_out, l.amount_in) for l in plan_b.amm_legs}
+    union = legs_a | legs_b
+    if not union:
+        return 1.0 if (not legs_a and not legs_b) else 0.0
+    return len(legs_a & legs_b) / len(union)
+
+
 def economic_flow_vector(problem: BatchProblem, plan: ExecutionPlan) -> dict[str, int]:
     """Pool-agnostic economic flow vector in integer USDC micro-units per (token_in, token_out) pair.
 
@@ -177,12 +199,7 @@ def economic_flow_vector(problem: BatchProblem, plan: ExecutionPlan) -> dict[str
     Never collapses distinct CoW-netting vs pure-AMM solvers together.
     """
     vec = fill_surplus_vector(problem, plan)
-    for leg in plan.amm_legs:
-        tok = problem.tokens.get(leg.token_in)
-        if tok is None:
-            continue
-        key = f"amm:{leg.token_in}->{leg.token_out}"
-        vec[key] = vec.get(key, 0) + raw_to_usdc_micro(leg.amount_in, tok.decimals, tok.price_usdc)
+    vec.update(amm_pair_vector(problem, plan))
     return vec
 
 

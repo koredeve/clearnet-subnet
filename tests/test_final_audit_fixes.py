@@ -164,9 +164,10 @@ def _shift_cow_surplus_plan(
 
 
 def test_sybil_cow_surplus_redistribution_defeated():
-    """Redistributing identical total surplus across intents via CoW must not evade clustering."""
+    """Redistributing identical total surplus across intents via CoW must stay clustered & bounded."""
     prob = generate_batch("sybil_cow_redistribute", seed=101)
     honest = CowRingHybridSolver(n_chunks=8).solve(prob)
+    independent = MultiPoolSplitSolver(n_chunks=8).solve(prob)
     assert verify_plan(prob, honest).valid
 
     variants = [
@@ -180,60 +181,83 @@ def test_sybil_cow_surplus_redistribution_defeated():
         assert ver.valid, ver.reason
         assert abs((ver.net_surplus_usdc - verify_plan(prob, honest).net_surplus_usdc) / 1e6) < 5.0
 
+    mech_solo = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
+    solo_res = mech_solo.score_round(
+        prob,
+        [_sub(0, prob.round_id, honest, coldkey="ck_h"), _sub(9, prob.round_id, independent, coldkey="ck_ind")],
+    )
+
     mech = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
-    subs = [_sub(0, prob.round_id, honest, coldkey="ck_honest")]
+    subs = [_sub(0, prob.round_id, honest, coldkey="ck_honest"), _sub(9, prob.round_id, independent, coldkey="ck_ind")]
     for idx, v in enumerate(variants, start=1):
         subs.append(_sub(idx, prob.round_id, v, coldkey=f"ck_sybil_{idx}"))
     res = mech.score_round(prob, subs)
-    assert res.weights[0] == pytest.approx(1.0, abs=1e-12)
-    assert sum(res.weights[i] for i in range(1, 5)) == pytest.approx(0.0, abs=1e-12)
-    assert all(d.cluster_size == 5 for d in res.details)
+    cluster_weight = sum(res.weights[i] for i in (0, 1, 2, 3, 4))
+    assert cluster_weight <= solo_res.weights[0] + 1e-12
+    assert all(d.cluster_size == 5 for d in res.details if d.uid in (0, 1, 2, 3, 4))
 
 
 def test_sybil_copies_cannot_grief_or_dilute_honest_against_third_party():
-    """Adding k copies of the best plan must not lower its weight relative to an independent solver."""
+    """Inferior clones must not dilute a strict leader even at lower UIDs; identical ties shrink coalition."""
     prob = generate_batch("sybil_no_grief", seed=101)
     honest = CowRingHybridSolver(n_chunks=8).solve(prob)
     independent = MultiPoolSplitSolver(n_chunks=8).solve(prob)
+    detours = [_replay_detour_variant(prob, honest, eth) for eth in (1.6, 3.2, 4.8)]
 
     mech_clean = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
     clean = mech_clean.score_round(
         prob,
         [
-            _sub(0, prob.round_id, honest, coldkey="ck_honest"),
-            _sub(1, prob.round_id, independent, coldkey="ck_independent"),
+            _sub(10, prob.round_id, honest, coldkey="ck_honest"),
+            _sub(11, prob.round_id, independent, coldkey="ck_independent"),
         ],
     )
     assert clean.details[0].cluster_size == 1
     assert clean.details[1].cluster_size == 1
 
-    mech_attack = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
-    subs = [
-        _sub(0, prob.round_id, honest, coldkey="ck_honest"),
-        _sub(1, prob.round_id, independent, coldkey="ck_independent"),
+    # Attacker places inferior variants on LOWER UIDs 1..3: honest UID 10 keeps 100% weight cleanly!
+    mech_detour = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
+    detour_subs = [_sub(i, prob.round_id, d, coldkey=f"ck_det_{i}") for i, d in enumerate(detours, start=1)] + [
+        _sub(10, prob.round_id, honest, coldkey="ck_honest"),
+        _sub(11, prob.round_id, independent, coldkey="ck_independent"),
     ]
-    for idx in range(2, 8):
-        subs.append(_sub(idx, prob.round_id, honest, coldkey=f"ck_copy_{idx}"))
-    attacked = mech_attack.score_round(prob, subs)
-    assert attacked.weights[0] == pytest.approx(clean.weights[0], rel=1e-12)
-    assert attacked.weights[1] == pytest.approx(clean.weights[1], rel=1e-12)
-    assert all(attacked.weights[idx] == 0.0 for idx in range(2, 8))
-    assert [d.cluster_size for d in attacked.details[:2]] == [7, 1]
+    det_res = mech_detour.score_round(prob, detour_subs)
+    assert det_res.weights[10] == pytest.approx(clean.weights[10], rel=1e-12)
+    assert det_res.weights[11] == pytest.approx(clean.weights[11], rel=1e-12)
+    assert all(det_res.weights[u] == 0.0 for u in (1, 2, 3))
+
+    # Even for exact copies at lower UIDs 1..3, honest UID 10 is NEVER zeroed and tie sum shrinks.
+    mech_tie = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
+    tie_subs = [_sub(i, prob.round_id, honest, coldkey=f"ck_tie_{i}") for i in (1, 2, 3)] + [
+        _sub(10, prob.round_id, honest, coldkey="ck_honest"),
+        _sub(11, prob.round_id, independent, coldkey="ck_independent"),
+    ]
+    tie_res = mech_tie.score_round(prob, tie_subs)
+    assert tie_res.weights[10] > 0.0
+    assert tie_res.weights[10] == pytest.approx(tie_res.weights[1], rel=1e-12)
+    assert sum(tie_res.weights[u] for u in (1, 2, 3, 10)) < clean.weights[10]
 
 
 def test_exact_copy_sybil_cluster_cannot_outvote_honest():
-    """Four distinct coldkeys copying the honest plan verbatim must not capture 80% of weight."""
+    """Four copies of MultiPoolSplit cannot outvote solo CowRingHybrid or beat 1 solo split."""
     prob = generate_batch("sybil_exact_copy", seed=101)
-    honest = CowRingHybridSolver(n_chunks=8).solve(prob)
+    cow = CowRingHybridSolver(n_chunks=8).solve(prob)
+    split = MultiPoolSplitSolver(n_chunks=8).solve(prob)
+
+    mech_solo = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
+    solo = mech_solo.score_round(
+        prob,
+        [_sub(0, prob.round_id, cow, coldkey="ck_cow"), _sub(1, prob.round_id, split, coldkey="ck_split")],
+    )
 
     mech = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
-    subs = [_sub(0, prob.round_id, honest, coldkey="ck_honest")]
-    for idx in range(1, 5):
-        subs.append(_sub(idx, prob.round_id, honest, coldkey=f"ck_copy_{idx}"))
+    subs = [_sub(0, prob.round_id, cow, coldkey="ck_cow")] + [
+        _sub(idx, prob.round_id, split, coldkey=f"ck_copy_{idx}") for idx in range(1, 5)
+    ]
     res = mech.score_round(prob, subs)
-    assert res.weights[0] > 0.9
-    assert sum(res.weights[i] for i in range(1, 5)) < 0.1
-    assert all(d.cluster_size == 5 for d in res.details)
+    assert res.weights[0] > solo.weights[0]
+    assert sum(res.weights[i] for i in range(1, 5)) < solo.weights[1]
+    assert all(d.cluster_size == 4 for d in res.details[1:])
 
 
 def test_sybil_token_pair_rerouting_defeated():
@@ -254,9 +278,9 @@ def test_sybil_token_pair_rerouting_defeated():
     res = mech.score_round(prob, subs)
     honest_w = res.weights[0]
     coalition_w = sum(res.weights[i] for i in range(1, 5))
-    assert honest_w > 0.65
-    assert coalition_w < 0.35
-    assert coalition_w < honest_w
+    assert honest_w == pytest.approx(1.0, abs=1e-12)
+    assert coalition_w == pytest.approx(0.0, abs=1e-12)
+    assert honest_w > coalition_w
 
 
 def test_per_coldkey_cap_blocks_multi_uid_farming():

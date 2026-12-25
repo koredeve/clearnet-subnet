@@ -32,6 +32,7 @@ export interface RoundDetail {
   excess_surplus_usdc: number;
   cow_volume_usdc: number;
   cluster_size: number;
+  sybil_penalty?: number;
   commit_latency_ms: number;
   ema_score: number;
 }

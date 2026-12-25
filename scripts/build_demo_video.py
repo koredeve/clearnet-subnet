@@ -109,7 +109,7 @@ def make_frame_01_intro(out: Path) -> None:
     cards = [
         ("0 COMPETITORS", "Only deterministic DEX clearing\nsolver subnet in Track 1", GOLD),
         ("100% VERIFIED MATH", "Exact integer conservation +\nsequential pool replay", TEAL),
-        ("ANTI-SYBIL 1 / k^1.5", "Commit-reveal sr25519 signing +\n-35% multiplicative EMA slash", CRIMSON),
+        ("ANTI-SYBIL CLUSTER-CAP", "UID-symmetric 1/m^1.5 tie-split +\n-35% multiplicative EMA slash", CRIMSON),
     ]
     cw = 520
     gap = 55

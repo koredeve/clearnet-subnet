@@ -93,7 +93,7 @@ export function buildLeaderboardFromRound(
       last_valid: d.valid,
       last_slashed: d.slashed,
       cluster_size: d.cluster_size ?? 1,
-      sybil_penalty: d.cluster_size > 1 ? 1 / Math.pow(d.cluster_size, 1.5) : 1.0,
+      sybil_penalty: d.sybil_penalty ?? 1.0,
       last_excess_surplus_usdc: d.excess_surplus_usdc ?? 0,
       last_cow_volume_usdc: d.cow_volume_usdc ?? 0,
       last_latency_ms: d.commit_latency_ms ?? 0,

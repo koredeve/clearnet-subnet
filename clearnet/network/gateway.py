@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections import defaultdict, deque
 import json
 from pathlib import Path
+import time
 from typing import Any
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -15,7 +18,7 @@ from clearnet.chain.subtensor import create_ephemeral_keypair, sign_message
 from clearnet.engine.generator import fetch_live_spot_prices, generate_batch
 from clearnet.engine.types import BatchProblem, ExecutionPlan, VerificationResult
 from clearnet.engine.verifier import USDC_MICRO, raw_to_usdc_micro, verify_plan
-from clearnet.network.miner_server import create_miner_app
+from clearnet.network.miner_server import create_miner_app, install_safe_validation_handler
 from clearnet.network.validator_node import MinerEndpoint, ValidatorEngine
 from clearnet.scoring.mechanism import IncentiveMechanism
 from clearnet.solvers.attacks import (
@@ -187,6 +190,7 @@ def create_gateway_app(
     deployment_path: Path | str | None = None,
 ) -> FastAPI:
     app = FastAPI(title="ClearNet Consumer Gateway", version="0.2.0")
+    install_safe_validation_handler(app)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
@@ -262,15 +266,32 @@ def create_gateway_app(
                 d["solver_name"] = names.get(int(d.get("uid", -1)), f"uid_{d.get('uid')}")
         return row
 
+    rate_windows: dict[str, deque[float]] = defaultdict(deque)
+
+    def _enforce_rate_limit(request: Request, limit_per_min: int = 60) -> None:
+        now = time.monotonic()
+        client_ip = request.client.host if request.client else "unknown"
+        win = rate_windows[client_ip]
+        while win and now - win[0] > 60.0:
+            win.popleft()
+        if len(win) >= limit_per_min:
+            raise HTTPException(status_code=429, detail="gateway rate limit exceeded")
+        win.append(now)
+
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok", "service": "clearnet-gateway"}
 
     @app.post("/v1/solve", response_model=SolveResponse)
-    async def solve(problem: BatchProblem) -> SolveResponse:
-        plan = flagship.solve(problem)
-        ver = verify_plan(problem, plan)
-        base_ver = verify_plan(problem, baseline.solve(problem))
+    async def solve(problem: BatchProblem, request: Request) -> SolveResponse:
+        _enforce_rate_limit(request, limit_per_min=60)
+        try:
+            plan = await asyncio.to_thread(flagship.solve, problem)
+            base_plan = await asyncio.to_thread(baseline.solve, problem)
+            ver = verify_plan(problem, plan)
+            base_ver = verify_plan(problem, base_plan)
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(status_code=422, detail=f"invalid problem inputs: {exc}") from exc
         base_usdc = (base_ver.net_surplus_usdc / USDC_MICRO) if base_ver.valid else 0.0
         cur_usdc = (ver.net_surplus_usdc / USDC_MICRO) if ver.valid else 0.0
         return SolveResponse(
@@ -281,7 +302,8 @@ def create_gateway_app(
         )
 
     @app.post("/v1/demo-round")
-    async def demo_round() -> dict[str, Any]:
+    async def demo_round(request: Request) -> dict[str, Any]:
+        _enforce_rate_limit(request, limit_per_min=60)
         validator = _get_validator()
         state["round_counter"] += 1
         idx = state["round_counter"]

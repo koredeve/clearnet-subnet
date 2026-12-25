@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ipaddress
 from pathlib import Path
 import sys
 
@@ -13,6 +14,26 @@ sys.path.insert(0, str(ROOT))
 from clearnet.chain.subtensor import ChainClient
 from clearnet.engine.generator import canonical_epoch_prices, fetch_live_spot_prices, generate_batch
 from clearnet.network.validator_node import MinerEndpoint, ValidatorEngine
+from clearnet.scoring.mechanism import IncentiveMechanism
+from clearnet.solvers.baseline import BaselineGreedySolver
+
+
+def is_safe_public_axon_ip(ip_str: str) -> bool:
+    """Reject loopback, private, link-local (cloud metadata), multicast, reserved & unspecified IPs."""
+    if not ip_str:
+        return False
+    try:
+        ip = ipaddress.ip_address(ip_str.strip())
+    except ValueError:
+        return False
+    return not (
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
 
 
 def parse_miners(spec: str) -> list[MinerEndpoint]:
@@ -46,6 +67,8 @@ def discover_miners_from_metagraph(
             continue
         if not n.axon_ip or n.axon_port <= 0:
             continue
+        if not is_safe_public_axon_ip(n.axon_ip):
+            continue
         host = "127.0.0.1" if (nat_loopback_ip and n.axon_ip == nat_loopback_ip) else n.axon_ip
         url = f"http://{host}:{n.axon_port}"
         endpoints.append(
@@ -75,11 +98,15 @@ async def main() -> None:
     parser.add_argument("--wallet", default="clearnet_test_validator")
     parser.add_argument("--hotkey", default="default")
     parser.add_argument("--live-weights", action="store_true", help="Submit real SetWeights extrinsics on-chain")
-    parser.add_argument("--live-prices", action="store_true", help="Use CoinGecko spot prices instead of chain-canonical prices")
+    parser.add_argument("--live-prices", action="store_true", help="Use CoinGecko spot prices (local/dry-run netuid=0 only)")
     parser.add_argument("--nat-loopback-ip", default="", help="Optional local NAT public IP to route to 127.0.0.1 after metagraph discovery")
     parser.add_argument("--telemetry", default="data/rounds.jsonl")
+    parser.add_argument("--state-file", default="data/validator_ema_state.json", help="Persistent EMA & hotkey state path")
     parser.add_argument("--base-seed", type=int, default=2026_1224)
     args = parser.parse_args()
+
+    if args.live_prices and args.netuid > 0:
+        parser.error("--live-prices cannot be used with live --netuid > 0; canonical chain prices are mandatory for validator consensus.")
 
     dry_run = (not args.live_weights) or args.netuid <= 0
     chain = ChainClient(
@@ -90,7 +117,8 @@ async def main() -> None:
         dry_run=dry_run,
     )
 
-    if args.miners.strip():
+    explicit_miners = bool(args.miners.strip())
+    if explicit_miners:
         miners = parse_miners(args.miners)
     elif args.netuid > 0:
         miners = discover_miners_from_metagraph(chain, nat_loopback_ip=args.nat_loopback_ip.strip())
@@ -101,8 +129,13 @@ async def main() -> None:
     if not miners:
         raise SystemExit("No miners found (pass --miners or register miners with --serve-axon on --netuid).")
 
+    mech = IncentiveMechanism(
+        baseline_solver_fn=BaselineGreedySolver().solve,
+        state_path=ROOT / args.state_file if args.state_file else None,
+    )
     validator = ValidatorEngine(
         miners=miners,
+        mechanism=mech,
         chain_client=chain,
         telemetry_path=ROOT / args.telemetry,
         verify_signatures=True,
@@ -122,6 +155,10 @@ async def main() -> None:
                 print(f"[{round_id}] waiting for next {args.epoch_blocks}-block chain epoch...")
                 await asyncio.sleep(args.interval)
                 continue
+            if not explicit_miners and idx > 0:
+                refreshed = discover_miners_from_metagraph(chain, nat_loopback_ip=args.nat_loopback_ip.strip())
+                if refreshed:
+                    validator.miners = refreshed
             last_epoch_blk = epoch_blk
             block_ref = epoch_blk
             epoch_prices = prices if prices is not None else canonical_epoch_prices(seed)

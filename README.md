@@ -12,7 +12,7 @@ On-chain DEX routing is trapped between two bad options: permissioned solver car
 
 **ClearNet** turns optimal batch-auction clearing into an open Bittensor market:
 - **Miners (Solvers)** compete each round to find the highest net-surplus execution plan across **Uniswap V2**, **multi-tick Uniswap V3**, **Curve StableSwap**, and **peer-to-peer CoW rings** (direct opposing pairs + 3-way directed cycles).
-- **Validators** enforce **sr25519 commit-reveal**, replay every swap leg sequentially against deep-copied pools (blocking double-spending), verify **exact per-token conservation** (`balance[t] >= 0`), penalize Sybil copy clusters **super-linearly (`1 / k^1.5`)**, and write **Bittensor v11 `SetWeights`** scores on-chain.
+- **Validators** enforce **sr25519 commit-reveal**, replay every swap leg sequentially against deep-copied pools (blocking double-spending), verify **exact per-token conservation** (`balance[t] >= 0`), defeat Sybil clones via **UID-symmetric cluster-cap (`1 / m^1.5` tie-split, `0` on inferior clones)**, and write **Bittensor v11 `SetWeights`** scores on-chain.
 - **Consumers (Wallets / Aggregators)** hit `POST /v1/solve` on the gateway to receive verified, surplus-maximizing clearing plans.
 
 ---
@@ -35,25 +35,25 @@ flowchart LR
 
 ---
 
-## Verified 20-Round Tournament Benchmark (Hardened — 56/56 Tests Passing)
-Run locally via `.venv/bin/python scripts/run_benchmark.py` (live CoinGecko spot prices: `WETH=$1,564.07`, `WBTC=$49,382.00`, `wstETH=$1,958.47`; avg baseline net surplus: **`$20,362.90`**; **`56/56` `pytest` tests passing**):
+## Verified 20-Round Tournament Benchmark (Hardened — 62/62 Tests Passing)
+Run locally via `.venv/bin/python scripts/run_benchmark.py` (live CoinGecko spot prices: `WETH=$1,565.83`, `WBTC=$49,311.00`, `wstETH=$1,960.49`; avg baseline net surplus: **`$20,362.81`**; **`62/62` `pytest` tests passing**):
 
 | UID | Solver | Valid / Slashed | Avg Excess Surplus | Avg CoW Vol | Avg Latency | Final Weight |
 |---:|---|:---:|---:|---:|---:|---:|
-| 0 | `baseline_greedy` | 20/0 | $0.00 | $0 | 1.0 ms | **0.0000** |
-| 1 | `multipool_split` | 20/0 | $6,601.43 | $0 | 148.9 ms | **0.4699** |
-| 2 | `cow_ring_hybrid` | 20/0 | $6,699.83 | $83,071 | 368.8 ms | **0.5301** |
-| 3 | `attack_conservation` | 0/20 | $0.00 | $0 | 368.5 ms | **0.0000** |
-| 4 | `attack_double_spend` | 1/19 | $0.00 | $0 | 1.0 ms | **0.0000** |
-| 5 | `attack_tamper_reveal` | 0/20 | $0.00 | $0 | 369.3 ms | **0.0000** |
-| 6 | `sybil_cow_copy_a` | 20/0 | $6,601.43 | $0 | 148.8 ms | **0.0000** |
-| 7 | `sybil_cow_copy_b` | 20/0 | $6,601.43 | $0 | 148.9 ms | **0.0000** |
-| 8 | `sybil_cow_copy_c` | 20/0 | $6,601.43 | $0 | 148.7 ms | **0.0000** |
+| 0 | `baseline_greedy` | 20/0 | $0.00 | $0 | 909.3 ms | **0.0000** |
+| 1 | `multipool_split` | 20/0 | $6,599.60 | $0 | 980.6 ms | **0.0784** |
+| 2 | `cow_ring_hybrid` | 20/0 | $6,698.02 | $83,071 | 1677.6 ms | **0.6862** |
+| 3 | `attack_conservation` | 0/20 | $0.00 | $0 | 1689.6 ms | **0.0000** |
+| 4 | `attack_double_spend` | 1/19 | $0.00 | $0 | 859.7 ms | **0.0000** |
+| 5 | `attack_tamper_reveal` | 0/20 | $0.00 | $0 | 1573.7 ms | **0.0000** |
+| 6 | `sybil_cow_copy_a` | 20/0 | $6,599.60 | $0 | 1105.9 ms | **0.0785** |
+| 7 | `sybil_cow_copy_b` | 20/0 | $6,599.60 | $0 | 1113.6 ms | **0.0785** |
+| 8 | `sybil_cow_copy_c` | 20/0 | $6,599.60 | $0 | 1045.3 ms | **0.0785** |
 
-- Subtensor `u16` weights: `uids=[1, 2]`, `weights=[30796, 34739]` (sum = `65,535`, normalized = `1.000000`).
-- UIDs `1, 6, 7, 8` were clustered (`k=4`, AMM pair-flow fingerprint + near-identical total economics). Anti-Sybil allocation is **winner-take-all with the cluster total capped at the best member's own score**: the deterministic representative (UID 1) receives its full score, while duplicate UIDs 6–8 receive `0.0000`. Copies cannot amplify total weight, cannot dilute an honest representative via a shared penalty, and cannot outvote the original through normalization. This closes exact-copy, pool-splitting, token-rerouting (`WETH->USDT->USDC`), and CoW-surplus-redistribution attacks. Reinforced by `(excess/best)^6` quality convexity, per-coldkey duplicate UID capping, and hotkey-rotation EMA reset.
+- Subtensor `u16` weights: `uids=[1, 2, 6, 7, 8]`, `weights=[5135, 44969, 5143, 5143, 5143]` (sum = `65,533`, normalized = `1.000000`).
+- UIDs `1, 6, 7, 8` were clustered (`k=4`). Anti-Sybil allocation uses **UID-symmetric cluster-cap (`1 / m^1.5` tie-split for identical top plans, `0.0000` for inferior clones)** with structural matching narrowed so distinct multi-chunk solvers (e.g. `MultiPoolSplitSolver` `n_chunks = 1, 2, 4, 8, 12, 16, 24`) stay independent (`cluster_size = 1`) and never falsely zero each other, while lower-UID copies can never hijack a higher-UID honest solver. Reinforced by `(excess/best)^6` quality convexity, per-coldkey duplicate UID capping, and hotkey-rotation EMA reset.
 - Per-intent escrow attribution + DFS directed-graph acyclicity blocks both endpoint reversals (`12/12` seeds) and intermediate-token cycles (`WETH->USDC->WBTC->USDC->USDT`), while preserving cross-intent CoW rings.
-- Canonical `problem_hash` binding prevents `/v1/commit` cache poisoning/slash-griefing; reveal cache entries remain available for every validator in the same epoch (no destructive first-reveal pop) and unrelated round-hash floods cannot 429 the canonical problem. `canonical_epoch_prices(seed)` + fail-closed `get_block_hash(..., strict=True)` guarantees identical `BatchProblem` generation across validators.
+- Canonical `problem_hash` binding + TTL-protected LRU caching + `asyncio.to_thread` execution + per-IP rate limiting defend `/v1/commit` and `/v1/solve` against cache poisoning, flood eviction, and event-loop blocking. Validator discovery blocks private/loopback/cloud-metadata SSRF IPs and persists EMA state cleanly.
 
 ---
 
@@ -62,15 +62,14 @@ Run locally via `.venv/bin/python scripts/run_benchmark.py` (live CoinGecko spot
 - **Network / SDK:** `test` (Bittensor SDK `11.3.17`, `subnet_is_active = True`, `tempo = 360`, `weights_rate_limit = 100`, `commit_reveal_weights_enabled = True`)
 - **Subnet Registration (`RegisterSubnet`):** Block **`8,733,479`** (`0xc15bd6d5e98ca2b85a8053049938aeb9fd894f750aefc8cb17f108662447742e`) · Extrinsic **`8733479-6`** (`0x17a8232c0f34b4148770cb0b7f380b22c8fa4ae0dff8edb2347d63b613ff684c`) · Lock Cost `τ1.000000000` · [Taostats Explorer](https://testnet.taostats.io/extrinsic/8733479-6)
 - **Activation (`FirstEmissionBlockNumber`):** Block **`8,733,481`**
-- **On-Chain `SetWeights` Commit-Reveal (`sn776_blk8735240`):** **Revealed & Applied On-Chain** — `commit_timelocked_mechanism_weights` at Block **`8,735,244`** (`0x4ee4f7911a9cb5250924bfe9e77ce5a91b3c47baf7f769fd588fb19d38c935f3`), Extrinsic **`8735244-0006`** (`0xece9b2d7fc06a3d4e8f39d45aa7460846c1e69c7f5146e6e696a5bad4e926a0d`), `uids=[0, 1]`, `weights=[0.5069, 0.4931]`, [Taostats Explorer](https://testnet.taostats.io/extrinsic/8735244-0006). Auto-revealed after `commit_reveal_period` at `2026-12-25 04:01:03 UTC`; verified via `subtensor.read("weights", netuid=776)` at Block **`8,735,590`**: applied weights `{0: 0.5068523875079274, 1: 0.49314761249207256}` and `timelocked_weight_commits = 0`.
-- **Recorded HTTP Commit-Reveal Round (`sn776_blk8735410`):** Auto-discovered **UID 1** & **UID 2** directly from live NetUID `776` metagraph `ServeAxon` announcements (`105.127.13.128:8091` & `:8092`) and completed real HTTP `/v1/commit` + `/v1/reveal` with `sr25519` verification (`03:26:37 UTC`; `baseline=$24,485.99`, `weights={1: 0.4993, 2: 0.5007}`, `dry_run` weight submission). ServeAxon announcement block hashes and metagraph hotkey/coldkey/axon fields were re-verified on-chain; external `/health` checks from the audit host timed out, so this is a recorded proof artifact rather than a claim of continuous public reachability.
+- **End-to-End Live HTTP Commit-Reveal -> `SetWeights` (`sn776_blk8735670`):** Auto-discovered **UID 1** (`cow_ring_hybrid`) & **UID 2** (`multipool_split`) from the live NetUID `776` metagraph (`ServeAxon` announcements `8735407-0006` & `8735410-0006` at `105.127.13.128:8091/:8092`), executed real HTTP `/v1/commit` + `/v1/reveal` with live `sr25519` verification (`baseline=$20,706.70`, `clusters=[(1, 1), (2, 1)]`, `weights={1: 0.5154, 2: 0.4846}`), and submitted live on-chain `SetWeights` at Block **`8,735,674`** (`0xc0e6b3bfe177b12c4d41a3ea1d9648eb59aa28a93ddca0d7649eb27e5e2f87d0`), Extrinsic **`8735675-0007`** ([Taostats Explorer](https://testnet.taostats.io/extrinsic/8735675-0007)). *(Previous pre-HTTP weights commit `8735244-0006` was already verified revealed & applied on-chain at block `8,735,590`: `{0: 0.506852, 1: 0.493148}`. Miner endpoints at `105.127.13.128` ran on local NAT for the live verification rounds rather than an always-on cloud host.)*
 - **Proof Artifacts (Public On-Chain Receipts Only):** [`data/testnet_deployment.json`](data/testnet_deployment.json), [`data/testnet_live_proof.json`](data/testnet_live_proof.json), & [`data/testnet_live_http_proof.json`](data/testnet_live_http_proof.json)
 
 | UID / Role | On-Chain Coldkey SS58 | Hotkey SS58 | Axon / On-Chain Receipts |
 |---|---|---|---|
-| **UID 0** (`owner` / validator hotkey) | `5E2GMiBzSNmWjgguriTMxdzYbxWoS1QNUNQYLYuq9ifWidBs` | `5DtJvv5au6P7bGVypMtni881AxEkha9tHr9TeZAnuz9iTdAp` | Subnet Owner + `validator_permit = True` (`stake = 8,479.51` alpha); `SetWeights` commit `8735244-0006`. Separate validator wallet coldkey: `5CcJLpnsFMg92xaCRUJ7FHbgYyUCbgebnVqyveSVEp2EMiD9`. |
-| **UID 1** (`clearnet_test_miner1`) | `5FsPkKZpiXR2yKCT3FtTNAuGR8L7x8qy7YidpFVJtdmBGESy` | `5D59Ze1nRrz4K5uxoj9f5gf8DeZoeVFUZ5HULrPYEYdiTk1b` | `105.127.13.128:8091` · Reg `8735230-0007` · ServeAxon `8735407-0006` |
-| **UID 2** (`clearnet_test_miner2`) | `5GipEbegmq9Fgr6owWT5KdMGPWWjSiaBXfhGCyYCWjjY4orQ` | `5FKhKrNvGnJrLLgCDhz8c5tLPdcoW8beoVF3ntFjx715gTD4` | `105.127.13.128:8092` · Reg `8735235-0007` · ServeAxon `8735410-0006` |
+| **UID 0** (`owner` / validator hotkey) | `5E2GMiBzSNmWjgguriTMxdzYbxWoS1QNUNQYLYuq9ifWidBs` | `5DtJvv5au6P7bGVypMtni881AxEkha9tHr9TeZAnuz9iTdAp` | Subnet Owner + `validator_permit = True` (`stake = 8,733.66` alpha); `SetWeights` commits `8735244-0006` & `8735675-0007`. Separate validator wallet coldkey: `5CcJLpnsFMg92xaCRUJ7FHbgYyUCbgebnVqyveSVEp2EMiD9`. |
+| **UID 1** (`clearnet_test_miner1`) | `5FsPkKZpiXR2yKCT3FtTNAuGR8L7x8qy7YidpFVJtdmBGESy` | `5D59Ze1nRrz4K5uxoj9f5gf8DeZoeVFUZ5HULrPYEYdiTk1b` | `105.127.13.128:8091` · Reg `8735230-0007` · ServeAxon `8735407-0006` · Weight `0.5154` (`8735675-0007`) |
+| **UID 2** (`clearnet_test_miner2`) | `5GipEbegmq9Fgr6owWT5KdMGPWWjSiaBXfhGCyYCWjjY4orQ` | `5FKhKrNvGnJrLLgCDhz8c5tLPdcoW8beoVF3ntFjx715gTD4` | `105.127.13.128:8092` · Reg `8735235-0007` · ServeAxon `8735410-0006` · Weight `0.4846` (`8735675-0007`) |
 
 *(Note: [`data/testnet_deployment.json`](data/testnet_deployment.json), [`data/testnet_live_proof.json`](data/testnet_live_proof.json), and [`data/testnet_live_http_proof.json`](data/testnet_live_http_proof.json) contain strictly public SS58 addresses and on-chain transaction receipts — zero mnemonics or private keys are stored in or committed to this repository.)*
 

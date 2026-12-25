@@ -64,14 +64,14 @@ $$S_{\text{net}} = \sum_{u} \text{val}_{\text{USDC}}(\text{out}_u - \text{min\_o
 
 1. **Baseline Floor & Completeness Multiplier:** Validator runs its built-in single-hop sequential `BaselineGreedySolver` and clamps $S_{\text{base}} = \max(0, S_{\text{base,raw}})$. Excess surplus is $E_i = \max(0, S_{\text{net},i} - S_{\text{base}})$. Raw score is multiplied by quadratic fill completeness $(|\text{fills}_i| / |\text{intents}|)^2$ so dropping intents is strongly penalized.
 2. **Latency Taper:** $L_i = 1.0$ for commit latency $\le 1500\text{ ms}$, tapering linearly to $0.5$ at $5000\text{ ms}$. (Commit latency only; reveal must satisfy the SLA timeout.)
-3. **Winner-Take-All Sybil Clustering Cap, Convexity & Per-Coldkey Cap:**
-   Every valid plan with $E_i > 0$ is clustered via connected components. Two miners share a cluster if ANY of:
-   - their **pool- and fill-attribution-agnostic AMM pair-flow fingerprint** matches (`fingerprint_plan`): quantized total AMM input per directed `(token_in, token_out)` pair, omitting pool IDs, fills, and `cow_transfers`; this catches V2/V3 pool splitting, CoW jitter, and CoW surplus redistribution across intents, OR
-   - they are **economically indistinguishable in totals**: net excess within `0.5%`, AMM volume within `1%`, and CoW volume within `1%` (or both zero), OR
-   - their **economic flow vectors** are within `2.5%` relative L1 distance (`outcome_l1_distance <= 0.025`), OR
-   - they operate in the **same CoW regime** ($\max(\text{CoW}_a, \text{CoW}_b) = 0$ or $|\text{CoW}_a - \text{CoW}_b| / \max \le 0.10$) AND either their **hop-agnostic per-intent surplus vectors** match within `5.0%` L1 (`fill_surplus_vector`) OR `>= 75%` of their filled intent outputs match within `0.1%` (`intent_fill_overlap >= 0.75`, catching intermediate token-pair detours).
+3. **UID-Symmetric Cluster-Cap Sybil Defense, Convexity & Per-Coldkey Cap:**
+   Every valid plan with $E_i > 0$ is clustered via connected components only when structurally near-equivalent (so distinct multi-chunk solvers never merge). Two miners share a cluster if ANY of:
+   - their **pool- and fill-attribution-agnostic AMM pair-flow fingerprint** matches (`fingerprint_plan`), OR
+   - their **AMM pair-flow vectors** are within `0.2%` relative L1 distance (`amm_pair_vector`, `outcome_l1_distance <= 0.002`), OR
+   - they operate in the **same CoW regime** ($\max(\text{CoW}_a, \text{CoW}_b) = 0$ or $|\text{CoW}_a - \text{CoW}_b| / \max \le 0.10$) AND either $\ge 60\%$ of filled intent outputs match bit-for-bit (`intent_fill_overlap(tol=0.0) >= 0.60`) OR exact AMM leg overlap is $\ge 60\%$ (`amm_leg_jaccard >= 0.60`, catching intermediate token-pair detours while keeping distinct chunkings e.g. `1, 2, 4, 8, 12, 16, 24` completely separate).
    For any cluster of size $k \ge 2$:
-   - **Winner-take-all cluster cap:** the deterministic representative (highest base score before cluster penalty, tie-broken by lowest UID) receives its full base score (`1.0x`), which is the cluster's total cap; every other cluster member receives `0.0` raw score and reason `sybil_cluster_non_representative`. Splitting a plan across $k$ UIDs cannot amplify total weight, cannot dilute the representative via a shared penalty, and cannot grief an honest representative. (`sybil_exponent` remains accepted for API compatibility; the take-all cap is strictly stronger than `1/k^p` per-member penalties.)
+   - **Strict quality leader (`>= 0.1%` clear top base score):** Only the strict quality leader receives `1.0x`; inferior cluster clones receive `0.0` (`sybil_cluster_inferior_clone`).
+   - **Tied top clones ($m \ge 2$ within `0.1%` of cluster max):** All $m$ tied members split symmetrically via $1 / m^{1.5}$ (never `-uid` tie-breaking, so a lower-UID attacker cannot hijack a higher-UID honest solver while combined coalition weight shrinks by $1/\sqrt{m} < 1$).
    - Raw scores are also scaled by **winner-quality convexity** $(E_i / E_{\max})^6$, crushing deliberate detour degradation, and a **per-coldkey hard cap** zeroes duplicate UIDs sharing an active `coldkey` (at most one scoring UID per coldkey).
 4. **Rolling EMA with Hotkey-Rotation Reset & Multiplicative Slash:**
    - If a UID rotates to a new `hotkey`, its prior `ema_scores[uid]` resets to `0.0` before scoring so rotated keys never inherit accrued trust.

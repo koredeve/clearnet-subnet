@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import json
+from pathlib import Path
 from typing import Callable
 
 from pydantic import BaseModel, Field
@@ -10,8 +12,8 @@ from pydantic import BaseModel, Field
 from clearnet.engine.types import BatchProblem, ExecutionPlan
 from clearnet.engine.verifier import USDC_MICRO, verify_plan
 from .canonical import (
-    economic_flow_vector,
-    fill_surplus_vector,
+    amm_leg_jaccard,
+    amm_pair_vector,
     fingerprint_plan,
     intent_fill_overlap,
     outcome_l1_distance,
@@ -92,6 +94,7 @@ class IncentiveMechanism:
         target_latency_ms: float = 1_500.0,
         commit_sla_ms: float = 5_000.0,
         reveal_sla_ms: float = 3_000.0,
+        state_path: Path | str | None = None,
     ) -> None:
         self.baseline_solver_fn = baseline_solver_fn
         self.alpha = alpha
@@ -100,8 +103,32 @@ class IncentiveMechanism:
         self.target_latency_ms = target_latency_ms
         self.commit_sla_ms = commit_sla_ms
         self.reveal_sla_ms = reveal_sla_ms
+        self.state_path = Path(state_path) if state_path else None
         self.ema_scores: dict[int, float] = {}
         self.last_hotkey_by_uid: dict[int, str] = {}
+        self.load_state()
+
+    def load_state(self) -> None:
+        if self.state_path is None or not self.state_path.exists():
+            return
+        try:
+            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
+            self.ema_scores = {int(k): float(v) for k, v in (raw.get("ema_scores") or {}).items()}
+            self.last_hotkey_by_uid = {
+                int(k): str(v) for k, v in (raw.get("last_hotkey_by_uid") or {}).items()
+            }
+        except Exception:
+            pass
+
+    def save_state(self) -> None:
+        if self.state_path is None:
+            return
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "ema_scores": {str(k): v for k, v in sorted(self.ema_scores.items())},
+            "last_hotkey_by_uid": {str(k): v for k, v in sorted(self.last_hotkey_by_uid.items())},
+        }
+        self.state_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
     def _latency_multiplier(self, latency_ms: float) -> float:
         if latency_ms <= self.target_latency_ms:
@@ -124,8 +151,7 @@ class IncentiveMechanism:
 
         details: list[MinerScoreDetail] = []
         valid_indices: list[int] = []
-        outcome_vecs: dict[int, dict[str, int]] = {}
-        fill_vecs: dict[int, dict[str, int]] = {}
+        amm_pair_vecs: dict[int, dict[str, int]] = {}
         plans_by_idx: dict[int, ExecutionPlan] = {}
         coldkeys_by_idx: dict[int, str] = {}
 
@@ -248,8 +274,7 @@ class IncentiveMechanism:
             if excess_micro > 0:
                 idx_pos = len(details)
                 valid_indices.append(idx_pos)
-                outcome_vecs[idx_pos] = economic_flow_vector(problem, sub.reveal_plan)
-                fill_vecs[idx_pos] = fill_surplus_vector(problem, sub.reveal_plan)
+                amm_pair_vecs[idx_pos] = amm_pair_vector(problem, sub.reveal_plan)
                 plans_by_idx[idx_pos] = sub.reveal_plan
                 coldkeys_by_idx[idx_pos] = sub.coldkey
 
@@ -274,15 +299,11 @@ class IncentiveMechanism:
                 )
             )
 
-        # Pass 2: Connected-component Sybil clustering (pool/fill-agnostic AMM fingerprint,
-        # near-identical total economics, flow L1, hop-agnostic fill surplus, and per-coldkey cap).
-        #
-        # Anti-Sybil allocation is winner-take-all per cluster with the cluster total capped
-        # at the best member's own base score: one deterministic representative (best base
-        # score, then lowest UID) receives its full base score, while every other member
-        # receives zero. Copies therefore cannot amplify total weight, cannot dilute the
-        # honest representative via a shared cluster penalty, and cannot outvote the original
-        # through normalization.
+        # Pass 2: Connected-component Sybil clustering (structural plan/flow equivalence only,
+        # never merging distinct multi-chunk solvers) + UID-symmetric cluster-cap allocation.
+        # - Inferior near-clones (within a cluster with a strict >=0.1% quality leader) get 0.
+        # - Exact / within-0.1% tied clones split symmetrically via 1 / m^sybil_exponent so
+        #   lower-UID copies can never hijack higher-UID honest solvers AND cloning shrinks sum.
         parent = {idx: idx for idx in valid_indices}
 
         def find(x: int) -> int:
@@ -299,33 +320,21 @@ class IncentiveMechanism:
         for pos_i in range(len(valid_indices)):
             idx_a = valid_indices[pos_i]
             fp_a = details[idx_a].cluster_fingerprint
-            vec_a = outcome_vecs[idx_a]
+            vec_a = amm_pair_vecs[idx_a]
             cow_a = details[idx_a].cow_volume_usdc
             for pos_j in range(pos_i + 1, len(valid_indices)):
                 idx_b = valid_indices[pos_j]
                 fp_b = details[idx_b].cluster_fingerprint
                 cow_b = details[idx_b].cow_volume_usdc
-                amm_a = details[idx_a].amm_volume_usdc
-                amm_b = details[idx_b].amm_volume_usdc
                 hi_cow = max(cow_a, cow_b)
                 same_cow_regime = (hi_cow == 0.0) or (abs(cow_a - cow_b) / hi_cow <= 0.10)
-                excess_a = details[idx_a].excess_surplus_usdc
-                excess_b = details[idx_b].excess_surplus_usdc
-                # Economically indistinguishable totals: redistribution of fills/CoW transfers
-                # leaves net excess, AMM volume, and CoW volume unchanged (or within gas dust).
-                same_total_outcome = (
-                    abs(excess_a - excess_b) <= 0.005 * max(excess_a, excess_b, 1e-9)
-                    and (hi_cow == 0.0 or abs(cow_a - cow_b) <= 0.01 * hi_cow)
-                    and abs(amm_a - amm_b) <= 0.01 * max(amm_a, amm_b, 1e-9)
-                )
                 hop_agnostic_match = same_cow_regime and (
-                    outcome_l1_distance(fill_vecs[idx_a], fill_vecs[idx_b]) <= 0.05
-                    or intent_fill_overlap(plans_by_idx[idx_a], plans_by_idx[idx_b], tol=0.001) >= 0.75
+                    intent_fill_overlap(plans_by_idx[idx_a], plans_by_idx[idx_b], tol=0.0) >= 0.60
+                    or amm_leg_jaccard(plans_by_idx[idx_a], plans_by_idx[idx_b]) >= 0.60
                 )
                 if (
                     fp_a == fp_b
-                    or same_total_outcome
-                    or outcome_l1_distance(vec_a, outcome_vecs[idx_b]) <= 0.025
+                    or outcome_l1_distance(vec_a, amm_pair_vecs[idx_b]) <= 0.002
                     or hop_agnostic_match
                 ):
                     union(idx_a, idx_b)
@@ -352,21 +361,39 @@ class IncentiveMechanism:
 
         for members in clusters.values():
             k = len(members)
-            # Cluster total score is capped at the best member's own base score (factor 1.0).
-            # `sybil_exponent` is retained for API compatibility; the winner-take-all cap is
-            # strictly stronger than any per-member 1/k^p penalty because copies add zero weight.
-            rep = max(
-                members,
-                key=lambda i: (base_scores[i], -details[i].uid),
-            )
-            for idx in members:
-                d = details[idx]
-                d.cluster_size = k
-                d.sybil_penalty = 1.0 if idx == rep else 0.0
-                d.raw_score = 0.0
-                if idx != rep:
-                    d.reason = "sybil_cluster_non_representative"
-            details[rep].raw_score = base_scores[rep]
+            if k == 1:
+                idx = members[0]
+                details[idx].cluster_size = 1
+                details[idx].sybil_penalty = 1.0
+                details[idx].raw_score = base_scores[idx]
+                continue
+
+            max_base = max(base_scores[i] for i in members)
+            top_members = [i for i in members if base_scores[i] >= max_base * 0.999]
+            if len(top_members) == 1:
+                rep = top_members[0]
+                for idx in members:
+                    details[idx].cluster_size = k
+                    if idx == rep:
+                        details[idx].sybil_penalty = 1.0
+                        details[idx].raw_score = base_scores[idx]
+                    else:
+                        details[idx].sybil_penalty = 0.0
+                        details[idx].raw_score = 0.0
+                        details[idx].reason = "sybil_cluster_inferior_clone"
+            else:
+                m_tied = len(top_members)
+                tie_penalty = 1.0 / (m_tied**self.sybil_exponent)
+                top_set = set(top_members)
+                for idx in members:
+                    details[idx].cluster_size = k
+                    if idx in top_set:
+                        details[idx].sybil_penalty = tie_penalty
+                        details[idx].raw_score = base_scores[idx] * tie_penalty
+                    else:
+                        details[idx].sybil_penalty = 0.0
+                        details[idx].raw_score = 0.0
+                        details[idx].reason = "sybil_cluster_inferior_clone"
 
         # Per-coldkey hard cap: at most one scoring UID per coldkey (highest raw_score wins)
         by_coldkey: dict[str, list[int]] = defaultdict(list)
@@ -401,6 +428,8 @@ class IncentiveMechanism:
                     new_ema = 0.0
             self.ema_scores[d.uid] = new_ema
             d.ema_score = new_ema
+
+        self.save_state()
 
         return RoundScoringResult(
             round_id=problem.round_id,

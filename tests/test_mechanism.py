@@ -88,9 +88,11 @@ def test_sybil_cluster_superlinear_penalty():
     total_sybil_raw = sum(d.raw_score for d in res_sybil.details)
 
     assert all(d.cluster_size == 3 for d in res_sybil.details)
-    # Winner-take-all cluster cap: total equals one max member (never > solo_raw), copies get 0.
-    assert total_sybil_raw == pytest.approx(solo_raw, rel=1e-12)
-    assert sum(1 for d in res_sybil.details if d.raw_score > 0) == 1
+    # Symmetric cluster penalty (1 / k^1.5) for identical ties: total sum shrinks by 1/sqrt(3)
+    # and all 3 tied UIDs receive equal penalty (never handing 100% to a lower-UID copy).
+    assert total_sybil_raw == pytest.approx(solo_raw / (3**0.5), rel=1e-6)
+    assert all(d.sybil_penalty == pytest.approx(1.0 / (3**1.5), rel=1e-6) for d in res_sybil.details)
+    assert all(res_sybil.weights[u] == pytest.approx(1.0 / 3.0, rel=1e-6) for u in (1, 2, 3))
 
 
 def test_ema_slash_decays_previously_honest_cheater():

@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import math
 from typing import Literal
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class TokenInfo(BaseModel):
     symbol: str
     decimals: int = Field(ge=0, le=18)
     price_usdc: float = Field(gt=0)
+
+    @field_validator("price_usdc")
+    @classmethod
+    def check_finite_positive_price(cls, v: float) -> float:
+        if not math.isfinite(v) or v <= 0.0:
+            raise ValueError("price_usdc must be finite and strictly positive")
+        return v
 
 
 class UniswapV2Pool(BaseModel):
@@ -93,6 +101,31 @@ class BatchProblem(BaseModel):
     v3_pools: list[UniswapV3Pool] = Field(default_factory=list)
     curve_pools: list[CurveStablePool] = Field(default_factory=list)
     intents: list[SwapIntent] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_problem_references(self) -> "BatchProblem":
+        if not self.tokens:
+            raise ValueError("tokens must not be empty")
+        for g_k, g_v in self.gas_price_usdc.items():
+            if g_v < 0:
+                raise ValueError(f"gas_price_usdc[{g_k}] must be non-negative")
+        for idx, it in enumerate(self.intents):
+            if it.token_in not in self.tokens:
+                raise ValueError(f"intents[{idx}].token_in {it.token_in!r} not in problem.tokens")
+            if it.token_out not in self.tokens:
+                raise ValueError(f"intents[{idx}].token_out {it.token_out!r} not in problem.tokens")
+            if it.token_in == it.token_out:
+                raise ValueError(f"intents[{idx}] token_in == token_out ({it.token_in!r})")
+        for p in self.v2_pools:
+            if p.token0 not in self.tokens or p.token1 not in self.tokens:
+                raise ValueError(f"v2_pool {p.pool_id!r} references unknown token")
+        for p in self.v3_pools:
+            if p.token0 not in self.tokens or p.token1 not in self.tokens:
+                raise ValueError(f"v3_pool {p.pool_id!r} references unknown token")
+        for p in self.curve_pools:
+            if any(tok not in self.tokens for tok in p.tokens):
+                raise ValueError(f"curve_pool {p.pool_id!r} references unknown token")
+        return self
 
 
 class IntentFill(BaseModel):

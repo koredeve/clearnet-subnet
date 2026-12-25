@@ -103,11 +103,11 @@ def test_blocker1_pool_split_sybil_evasion_blocked():
     for u in (1, 2, 3, 4):
         assert by_uid[u].cluster_size == 4, f"uid {u} escaped Sybil cluster!"
     coal_weight = sum(r_coal.weights[u] for u in (1, 2, 3, 4))
-    # Winner-take-all cluster cap: coalition total equals one solo split miner (never exceeds it).
-    assert abs(coal_weight - solo_weight) < 1e-12, (
-        f"Sybil capture {coal_weight:.4f} != solo {solo_weight:.4f}"
+    # Whether clones tie (1/m^1.5 split) or one strictly leads (inferior clones zeroed),
+    # coalition total weight NEVER exceeds 1.0x solo weight.
+    assert coal_weight <= solo_weight + 1e-12, (
+        f"Sybil capture {coal_weight:.4f} exceeded solo {solo_weight:.4f}"
     )
-    assert sum(1 for u in (1, 2, 3, 4) if r_coal.weights[u] > 0.0) == 1
 
 
 def test_blocker2_closed_cycle_baseline_wrapper_rejected_across_12_seeds():

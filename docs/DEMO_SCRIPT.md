@@ -23,7 +23,7 @@
 
 ### [1:35 – 2:10] Anti-Gaming & Red-Team Proof
 *Visual: Point to Red-Team Defense Feed & Leaderboard table badges.*  
-> "Here's why this passes the 30% incentive-mechanism bar with zero LLM judges. Every token must satisfy exact integer conservation—no phantom minting, no double-spent ticks. Our conservation cheater (+15% fake output), double-spend pool attacker, and single-wei tampered reveal miner are all **slashed to `0.0000` weight**. Meanwhile, the 3 Sybil clones copying our split solver are caught by quantized structural fingerprinting and penalized by `1 / k^1.5`—making cloning strictly emission-negative."
+> "Here's why this passes the 30% incentive-mechanism bar with zero LLM judges. Every token must satisfy exact integer conservation—no phantom minting, no double-spent ticks. Our conservation cheater (+15% fake output), double-spend pool attacker, and single-wei tampered reveal miner are all **slashed to `0.0000` weight**. Meanwhile, the 3 Sybil clones copying our split solver are caught by pool-agnostic structural clustering and bounded by our UID-symmetric cluster-cap (`1 / m^1.5` tie-split, `0` on inferior clones)—making cloning strictly emission-negative."
 
 ### [2:10 – 2:45] Bittensor v11 Integration & GTM Close
 *Visual: Show Terminal 3 (`pytest -v` 100% green + `deploy_testnet.py --dry-run` showing Bittensor v11 pre-flight table and live `τ1.0` registration cost).*  

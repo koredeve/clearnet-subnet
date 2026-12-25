@@ -1,5 +1,5 @@
 {
-  "verified_at_utc": "2026-12-25T03:27:06.168456+00:00",
+  "verified_at_utc": "2026-12-25T04:19:22.340466+00:00",
   "network": "test",
   "netuid": 776,
   "serve_axon_receipts": [
@@ -27,7 +27,7 @@
       "uid": 0,
       "hotkey": "5DtJvv5au6P7bGVypMtni881AxEkha9tHr9TeZAnuz9iTdAp",
       "coldkey": "5E2GMiBzSNmWjgguriTMxdzYbxWoS1QNUNQYLYuq9ifWidBs",
-      "stake_tao": 8480.604237316,
+      "stake_tao": 8733.659000942,
       "validator_permit": true,
       "axon_ip": "",
       "axon_port": 0
@@ -51,21 +51,22 @@
       "axon_port": 8092
     }
   ],
-  "live_weights_read": {},
-  "timelocked_commits_count": 1,
-  "timelocked_commits_preview": [
-    "(5, [('5DtJvv5au6P7bGVypMtni881AxEkha9tHr9TeZAnuz9iTdAp', 8735244, '0x8b9d70ac0fdcc821b13e2618f0a525e7ef98fded53b81a955078bdbc16afe5c2c2222a1fac2861b14472daa26be8cb5319f1dfcb39959918984494f7d7cdb96208"
-  ],
+  "previous_applied_weights_8735244": {
+    "0": {
+      "0": 0.5068523875079274,
+      "1": 0.49314761249207256
+    }
+  },
   "live_http_round": {
-    "timestamp_utc": "2026-12-25T03:26:37.851773+00:00",
-    "round_id": "sn776_blk8735410",
-    "seed": 10148648660270252930,
-    "num_intents": 12,
-    "baseline_surplus_usdc": 24485.987879,
+    "timestamp_utc": "2026-12-25T04:19:18.048961+00:00",
+    "round_id": "sn776_blk8735670",
+    "seed": 5478458219656496813,
+    "num_intents": 10,
+    "baseline_surplus_usdc": 20706.704499,
     "scoring": {
-      "round_id": "sn776_blk8735410",
-      "baseline_surplus_usdc": 24485.987879,
-      "baseline_net_surplus_micro": 24485987879,
+      "round_id": "sn776_blk8735670",
+      "baseline_surplus_usdc": 20706.704499,
+      "baseline_net_surplus_micro": 20706704499,
       "details": [
         {
           "uid": 1,
@@ -74,22 +75,22 @@
           "valid": true,
           "slashed": false,
           "reason": "ok",
-          "gross_surplus_usdc": 32113.514362,
-          "gas_cost_usdc": 99.6,
-          "net_surplus_usdc": 32013.914362,
-          "excess_surplus_usdc": 7527.926483,
-          "cow_volume_usdc": 0.0,
-          "amm_volume_usdc": 848985.136084,
-          "filled_intents": 12,
-          "commit_latency_ms": 479.528,
+          "gross_surplus_usdc": 31219.276125,
+          "gas_cost_usdc": 56.4,
+          "net_surplus_usdc": 31162.876125,
+          "excess_surplus_usdc": 10456.171626,
+          "cow_volume_usdc": 28636.436582,
+          "amm_volume_usdc": 495731.313569,
+          "filled_intents": 10,
+          "commit_latency_ms": 416.086,
           "latency_multiplier": 1.0,
-          "quality_multiplier": 0.9976647457890792,
-          "cluster_fingerprint": "0094bad1bf562a64cfb83f2d",
-          "cluster_size": 2,
-          "sybil_penalty": 0.35355339059327373,
-          "raw_score": 2655.3085972314084,
-          "round_norm_score": 0.4993180880816797,
-          "ema_score": 0.12482952202041993
+          "quality_multiplier": 1.0,
+          "cluster_fingerprint": "0eb50b4261a029b2d3772461",
+          "cluster_size": 1,
+          "sybil_penalty": 1.0,
+          "raw_score": 10456.171626,
+          "round_norm_score": 0.5153729788785107,
+          "ema_score": 0.1288432447196277
         },
         {
           "uid": 2,
@@ -98,32 +99,32 @@
           "valid": true,
           "slashed": false,
           "reason": "ok",
-          "gross_surplus_usdc": 32116.448297,
-          "gas_cost_usdc": 99.6,
-          "net_surplus_usdc": 32016.848297,
-          "excess_surplus_usdc": 7530.860418,
+          "gross_surplus_usdc": 31156.096823,
+          "gas_cost_usdc": 84.7,
+          "net_surplus_usdc": 31071.396823,
+          "excess_surplus_usdc": 10364.692324,
           "cow_volume_usdc": 0.0,
-          "amm_volume_usdc": 855727.167562,
-          "filled_intents": 12,
-          "commit_latency_ms": 174.964,
+          "amm_volume_usdc": 757443.578222,
+          "filled_intents": 10,
+          "commit_latency_ms": 161.485,
           "latency_multiplier": 1.0,
-          "quality_multiplier": 1.0,
-          "cluster_fingerprint": "e4545bf6d62c14bb1b44dcfb",
-          "cluster_size": 2,
-          "sybil_penalty": 0.35355339059327373,
-          "raw_score": 2662.5612348685786,
-          "round_norm_score": 0.5006819119183203,
-          "ema_score": 0.12517047797958009
+          "quality_multiplier": 0.948641826237453,
+          "cluster_fingerprint": "733d54dba8368c15cd53cfc5",
+          "cluster_size": 1,
+          "sybil_penalty": 1.0,
+          "raw_score": 9832.38065462867,
+          "round_norm_score": 0.48462702112148937,
+          "ema_score": 0.12115675528037234
         }
       ],
       "weights": {
-        "1": 0.4993180880816797,
-        "2": 0.5006819119183203
+        "1": 0.5153729788785107,
+        "2": 0.48462702112148937
       }
     },
     "chain_submit": {
-      "submitted": false,
-      "dry_run": true,
+      "submitted": true,
+      "dry_run": false,
       "network": "test",
       "netuid": 776,
       "uids": [
@@ -131,15 +132,15 @@
         2
       ],
       "weights": [
-        0.4993180880816797,
-        0.5006819119183203
+        0.5153729788785107,
+        0.48462702112148937
       ],
-      "extrinsic_id": null,
-      "block_hash": null,
-      "explorer_url": null,
-      "tx_hash": null,
-      "block_number": null,
-      "detail": "dry_run or netuid not yet registered"
+      "extrinsic_id": "8735675-0007",
+      "block_hash": "0xc0e6b3bfe177b12c4d41a3ea1d9648eb59aa28a93ddca0d7649eb27e5e2f87d0",
+      "explorer_url": "https://testnet.taostats.io/extrinsic/8735675-0007",
+      "tx_hash": "8735675-0007",
+      "block_number": 8735674,
+      "detail": "planned=Plan msg=Success"
     }
   }
 }
