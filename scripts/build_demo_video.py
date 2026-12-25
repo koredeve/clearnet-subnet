@@ -1,4 +1,4 @@
-"""Build ClearNet's 1920x1080 30fps narrated Checkpoint #2 demo/pitch MP4."""
+"""Build ClearNet's 1920x1080 30fps narrated Version 2 demo/pitch MP4."""
 
 from __future__ import annotations
 
@@ -10,10 +10,12 @@ from PIL import Image, ImageDraw, ImageFont
 
 REPO = Path(__file__).resolve().parent.parent
 SCRATCH = Path("/Users/mac/.gemini/antigravity/brain/8de0b9b8-4057-4d84-aa53-bcecab6cd9d2/scratch")
-OUT_REPO = REPO / "data" / "clearnet-demo-draft.mp4"
-OUT_DOWNLOADS = Path.home() / "Downloads" / "clearnet-demo-draft.mp4"
+EDGE_TTS_BIN = Path("/Users/mac/Documents/Projects/portfolio/youtube-automation-engine/.venv/bin/edge-tts")
+OUT_REPO = REPO / "data" / "clearnet-demo-v2.mp4"
+OUT_DOWNLOADS = Path.home() / "Downloads" / "clearnet-demo-v2.mp4"
 
 W, H = 1920, 1080
+FADE_SEC = 0.45
 BG = (13, 17, 23)        # #0D1117
 SURFACE = (20, 27, 36)   # #141B24
 ELEV = (27, 36, 48)      # #1B2430
@@ -54,27 +56,25 @@ def _draw_ribbon(draw: ImageDraw.ImageDraw, tag: str, title: str, accent: tuple[
     draw.line([0, 82, W, 82], fill=accent, width=3)
     draw.ellipse([54, 34, 70, 50], fill=accent)
     draw.text((88, 25), tag, font=_load_font(22, bold=True, mono=True), fill=accent)
-    draw.text((400, 23), title, font=_load_font(28, bold=True), fill=INK)
-    draw.text((W - 390, 28), "github.com/koredeve/clearnet-subnet", font=_load_font(19, mono=True), fill=MUTED)
+    draw.text((430, 23), title, font=_load_font(28, bold=True), fill=INK)
+    draw.text((W - 410, 28), "github.com/koredeve/clearnet-subnet", font=_load_font(19, mono=True), fill=MUTED)
 
 
 def make_frame_01_intro(out: Path) -> None:
     img = Image.new("RGB", (W, H), BG)
     draw = ImageDraw.Draw(img)
 
-    # Subtle structural ledger grid
     for x in range(120, W, 240):
         draw.line([x, 0, x, H], fill=(22, 29, 39), width=1)
     for y in range(120, H, 180):
         draw.line([0, y, W, y], fill=(22, 29, 39), width=1)
 
-    # Top badge
-    draw.rounded_rectangle([120, 120, 720, 176], radius=6, fill=ELEV, outline=GOLD, width=2)
+    draw.rounded_rectangle([120, 120, 1055, 176], radius=6, fill=ELEV, outline=GOLD, width=2)
     draw.ellipse([146, 141, 160, 155], fill=GOLD)
     draw.text(
-        (176, 134),
-        "2026 BITTENSOR GLOBAL HACKATHON  ·  TRACK 1",
-        font=_load_font(20, bold=True, mono=True),
+        (176, 135),
+        "2026 BITTENSOR GLOBAL HACKATHON  ·  TRACK 1  ·  LIVE ON TESTNET NETUID 776",
+        font=_load_font(19, bold=True, mono=True),
         fill=GOLD,
     )
 
@@ -105,11 +105,10 @@ def make_frame_01_intro(out: Path) -> None:
         fill=MUTED,
     )
 
-    # 3 crisp metric cards at bottom
     cards = [
-        ("0 COMPETITORS", "Only deterministic DEX clearing\nsolver subnet in Track 1", GOLD),
-        ("100% VERIFIED MATH", "Exact integer conservation +\nsequential pool replay", TEAL),
-        ("ANTI-SYBIL CLUSTER-CAP", "Broad equivalence cluster + WTA\nroute cap + 1/g^1.5 top-routing tie", CRIMSON),
+        ("LIVE TESTNET NETUID 776", "Active · 3 neurons · Applied\nSetWeights (8735675-0007)", GOLD),
+        ("100% VERIFIED MATH", "Exact integer conservation, DFS\nacyclicity & sequential AMM replay", TEAL),
+        ("EVM SETTLEMENT READY", "EIP-712 signed intents +\nClearNetSettlement.sol (7/7 pass)", CRIMSON),
     ]
     cw = 520
     gap = 55
@@ -118,28 +117,32 @@ def make_frame_01_intro(out: Path) -> None:
         y0 = 700
         draw.rounded_rectangle([x0, y0, x0 + cw, y0 + 210], radius=8, fill=SURFACE, outline=BORDER, width=2)
         draw.rectangle([x0, y0, x0 + cw, y0 + 6], fill=col)
-        draw.text((x0 + 34, y0 + 38), head, font=_load_font(28, bold=True, mono=True), fill=col)
-        draw.multiline_text((x0 + 34, y0 + 96), body, font=_load_font(25), fill=INK, spacing=10)
+        draw.text((x0 + 34, y0 + 38), head, font=_load_font(26, bold=True, mono=True), fill=col)
+        draw.multiline_text((x0 + 34, y0 + 96), body, font=_load_font(24), fill=INK, spacing=10)
 
     draw.text(
         (124, 975),
-        "Bittensor SDK v11.3.17  ·  Checkpoint #2 First Draft  ·  github.com/koredeve/clearnet-subnet",
+        "Bittensor SDK v11.3.17  ·  69 Pytest + 7 Foundry Passing  ·  clearnet-subnet.vercel.app",
         font=_load_font(22, mono=True),
         fill=MUTED,
     )
     img.save(out)
 
 
-def make_frame_from_screenshot(shot_path: Path, out: Path, tag: str, title: str, accent: tuple[int, int, int], crop_bottom: bool = False) -> None:
+def make_frame_from_screenshot(
+    shot_path: Path,
+    out: Path,
+    tag: str,
+    title: str,
+    accent: tuple[int, int, int],
+    crop_box: tuple[int, int, int, int] | None = None,
+) -> None:
     canvas = Image.new("RGB", (W, H), BG)
     draw = ImageDraw.Draw(canvas)
     shot = Image.open(shot_path).convert("RGB")
-    if crop_bottom:
-        # Take lower 1080px of full-page screenshot (Red-Team feed + Leaderboard)
-        sh = shot.height
-        y0 = max(0, sh - 1080)
-        shot = shot.crop((0, y0, shot.width, sh))
-    # Fit inside area below 82px ribbon with clean margins
+    if crop_box is not None:
+        left, top, right, bottom = crop_box
+        shot = shot.crop((max(0, left), max(0, top), min(shot.width, right), min(shot.height, bottom)))
     box_w, box_h = W - 64, H - 118
     shot.thumbnail((box_w, box_h), Image.Resampling.LANCZOS)
     px = (W - shot.width) // 2
@@ -150,10 +153,10 @@ def make_frame_from_screenshot(shot_path: Path, out: Path, tag: str, title: str,
     canvas.save(out)
 
 
-def make_frame_04_proof(out: Path) -> None:
+def make_frame_04_testnet(out: Path) -> None:
     img = Image.new("RGB", (W, H), BG)
     draw = ImageDraw.Draw(img)
-    _draw_ribbon(draw, "VERIFIED PROOF", "Test Suite, 20-Round Benchmark & Bittensor v11 Pre-Flight", TEAL)
+    _draw_ribbon(draw, "TESTNET & BENCHMARK", "20-Round Tournament, Applied NetUID 776 Proof & Consensus", TEAL)
 
     # Left panel: Benchmark table
     draw.rounded_rectangle([70, 125, 1210, 995], radius=10, fill=SURFACE, outline=BORDER, width=2)
@@ -186,58 +189,129 @@ def make_frame_04_proof(out: Path) -> None:
     )
     draw.text(
         (106, 895),
-        "Subtensor u16 weights: [23194, 34245, 1320, 6776]  sum = 1.000000",
+        "Subtensor u16 weights: [23194, 34245, 1320, 6776]  sum = 65,535 (1.000000)",
         font=_load_font(19, mono=True),
         fill=TEAL,
     )
 
-    # Right panel: pytest + Testnet v11
-    draw.rounded_rectangle([1250, 125, 1850, 535], radius=10, fill=SURFACE, outline=BORDER, width=2)
-    draw.text((1286, 158), "AUTOMATED VERIFICATION", font=_load_font(22, bold=True, mono=True), fill=TEAL)
-    checks = [
-        "PASS  amm_math + verifier + gateway",
-        "PASS  mechanism + security regressions",
-        "PASS  e2e red-team + stress + audit",
-        "------------------------------",
-        "63/63 passed · 0 failed",
-        "dashboard tsc + vite build OK",
-        "GitHub Actions CI workflow present",
-    ]
-    cy = 216
-    for line in checks:
-        col = TEAL if line.startswith("PASS") or "63/63" in line or "OK" in line else BORDER
-        draw.text((1286, cy), line, font=_load_font(20, mono=True), fill=col)
-        cy += 38
-
-    draw.rounded_rectangle([1250, 570, 1850, 995], radius=10, fill=SURFACE, outline=GOLD, width=2)
-    draw.text((1286, 604), "BITTENSOR v11 TESTNET STATUS", font=_load_font(22, bold=True, mono=True), fill=GOLD)
+    # Right top panel: Applied NetUID 776 Proof
+    draw.rounded_rectangle([1250, 125, 1850, 560], radius=10, fill=SURFACE, outline=GOLD, width=2)
+    draw.text((1286, 158), "BITTENSOR v11 · NETUID 776 APPLIED", font=_load_font(22, bold=True, mono=True), fill=GOLD)
     net_lines = [
-        ("SDK: bittensor 11.3.17", INK),
-        ("Network: test (live RPC)", INK),
-        ("NetUID 776 active · 3 neurons", TEAL),
-        ("2 ServeAxon announcements", TEAL),
-        ("Miners UID 1 / UID 2", INK),
-        ("SetWeights 8735675-0007 submitted", GOLD),
-        ("Reveal timelocked 05:13:03 UTC", GOLD),
-        ("Applied weights still previous set", MUTED),
-        ("Miner endpoints: local NAT", MUTED),
+        ("RegisterSubnet: Blk 8,733,479 (8733479-6)", INK),
+        ("Active Block: 8,733,481 · 3 Neurons", TEAL),
+        ("ServeAxon: UID 1 (8735407-0006)", INK),
+        ("ServeAxon: UID 2 (8735410-0006)", INK),
+        ("Live HTTP sn776_blk8735670 · Base $20,707", INK),
+        ("SetWeights: 8735675-0007 (Blk 8,735,674)", GOLD),
+        ("APPLIED @ Blk 8,735,958 · pending=[]", TEAL),
+        ("Live weights: UID 1=0.5154 · UID 2=0.4846", TEAL),
+        ("verify_live_testnet --require-applied -> 0", MUTED),
     ]
-    ny = 660
+    ny = 214
     for txt, col in net_lines:
-        draw.text((1286, ny), txt, font=_load_font(20, mono=True), fill=col)
-        ny += 35
+        draw.text((1286, ny), txt, font=_load_font(18, mono=True), fill=col)
+        ny += 36
+
+    # Right bottom panel: Dual-Validator Consensus & Auth
+    draw.rounded_rectangle([1250, 595, 1850, 995], radius=10, fill=SURFACE, outline=TEAL, width=2)
+    draw.text((1286, 628), "DUAL-VALIDATOR CONSENSUS & AUTH", font=_load_font(22, bold=True, mono=True), fill=TEAL)
+    dual_lines = [
+        ("2 independent sr25519 validators:", INK),
+        ("problem_hash = 6806e46f... (identical)", TEAL),
+        ("baseline = $18,362.93 (bit-exact match)", INK),
+        ("u16 weights = [35197, 30338] (identical)", TEAL),
+        ("--require-validator-auth allowlist", GOLD),
+        ("Isolated auth_round_cache partition", INK),
+        ("Unauthorized /v1/commit -> HTTP 403", CRIMSON),
+        ("SSRF private/metadata IP block active", MUTED),
+    ]
+    dy = 684
+    for txt, col in dual_lines:
+        draw.text((1286, dy), txt, font=_load_font(18, mono=True), fill=col)
+        dy += 36
 
     img.save(out)
 
 
-def make_frame_05_gtm(out: Path) -> None:
+def make_frame_05_settlement(out: Path) -> None:
+    img = Image.new("RGB", (W, H), BG)
+    draw = ImageDraw.Draw(img)
+    _draw_ribbon(draw, "EVM SETTLEMENT", "EIP-712 Signed Intents, Replay Guard & ClearNetSettlement.sol", GOLD)
+
+    # Left panel: EIP-712 + Consumer Gateway
+    draw.rounded_rectangle([70, 125, 935, 995], radius=10, fill=SURFACE, outline=BORDER, width=2)
+    draw.rectangle([70, 125, 935, 131], fill=GOLD)
+    draw.text((110, 162), "EIP-712 INTENTS & CONSUMER GATEWAY", font=_load_font(23, bold=True, mono=True), fill=GOLD)
+    left_blocks = [
+        ("TYPED STRUCTURAL SIGNATURE (clearnet/settlement/eip712.py)", GOLD, [
+            "SwapIntent(signer, tokenIn, tokenOut, amountIn,",
+            "  minAmountOut, nonce, deadline, allowPartial)",
+            "Verified directly inside verify_plan() on filled intents",
+        ]),
+        ("GATEWAY SECURITY & REPLAY PROTECTION", TEAL, [
+            "POST /v1/solve: X-API-Key auth + NonceReplayGuard (409 replay)",
+            "POST /v1/settlement/encode -> ABI settleBatch(...) calldata",
+            "resolve_token_address() + canonical DEFAULT_VERIFIER_CONTRACT",
+        ]),
+        ("PRODUCTION NETWORK HARDENING", INK, [
+            "TTL-protected LRU commit cache + asyncio.to_thread execution",
+            "Per-IP rate limiting + persisted EMA state across restarts",
+            "Metagraph SSRF filter blocks loopback / link-local / 169.254",
+        ]),
+    ]
+    ly = 230
+    for heading, hcol, bullets in left_blocks:
+        draw.text((110, ly), heading, font=_load_font(18, bold=True, mono=True), fill=hcol)
+        ly += 38
+        for b in bullets:
+            draw.text((126, ly), f"· {b}", font=_load_font(19, mono=True), fill=INK)
+            ly += 38
+        ly += 44
+
+    # Right panel: ClearNetSettlement.sol + Foundry + CI
+    draw.rounded_rectangle([985, 125, 1850, 995], radius=10, fill=SURFACE, outline=BORDER, width=2)
+    draw.rectangle([985, 125, 1850, 131], fill=TEAL)
+    draw.text((1025, 162), "ClearNetSettlement.sol · FOUNDRY & CI", font=_load_font(23, bold=True, mono=True), fill=TEAL)
+    right_blocks = [
+        ("ATOMIC ESCROW CONTRACT (Solidity 0.8.24)", TEAL, [
+            "Immutable EIP-712 DOMAIN_SEPARATOR + INTENT_TYPEHASH",
+            "Low-s ECDSA ecrecover + per-signer usedNonces[signer][nonce]",
+            "Enforces deadline, cross-multiplied slippage & reentrancy lock",
+            "Verifies IAmmAdapter execution deltas + atomic CoW solvency",
+        ]),
+        ("CROSS-LANGUAGE FOUNDRY & PYTEST SUITE", GOLD, [
+            "cd contracts && forge test -vvv -> 7/7 PASSED (0 failed)",
+            "Exact Python <-> Solidity EIP-712 digest & execution parity",
+            "pytest -v -> 69/69 PASSED (math, red-team, audit, settlement)",
+            "GitHub Actions CI GREEN (Python + Foundry + Vite)",
+        ]),
+    ]
+    ry = 230
+    for heading, hcol, bullets in right_blocks:
+        draw.text((1025, ry), heading, font=_load_font(18, bold=True, mono=True), fill=hcol)
+        ry += 38
+        for b in bullets:
+            draw.text((1041, ry), f"· {b}", font=_load_font(19, mono=True), fill=INK)
+            ry += 40
+        ry += 48
+
+    draw.rounded_rectangle([1025, 760, 1810, 945], radius=8, fill=ELEV, outline=TEAL, width=2)
+    draw.text((1055, 792), "VERIFIED AUTOMATED CHECKS", font=_load_font(19, bold=True, mono=True), fill=TEAL)
+    draw.text((1055, 838), "69/69 Pytest  ·  7/7 Foundry  ·  Vite Build OK", font=_load_font(23, bold=True, mono=True), fill=INK)
+    draw.text((1055, 886), "CI Run #51732034589 Green on main", font=_load_font(19, mono=True), fill=GOLD)
+
+    img.save(out)
+
+
+def make_frame_06_gtm(out: Path) -> None:
     img = Image.new("RGB", (W, H), BG)
     draw = ImageDraw.Draw(img)
     _draw_ribbon(draw, "GO-TO-MARKET", "Solver-as-a-Subnet Revenue Beyond Emissions", GOLD)
 
-    draw.text((120, 165), "Path to Sustainable Subnet Revenue", font=_load_font(54, bold=True), fill=INK)
+    draw.text((120, 160), "Path to Sustainable Subnet Revenue", font=_load_font(54, bold=True), fill=INK)
     draw.text(
-        (120, 240),
+        (120, 234),
         "Aligned incentives: zero fee unless ClearNet beats the partner's single-hop baseline quote.",
         font=_load_font(27),
         fill=MUTED,
@@ -246,37 +320,59 @@ def make_frame_05_gtm(out: Path) -> None:
     pillars = [
         ("1. SURPLUS-SHARE API", "Partner wallets & DEX aggregators\ncall POST /v1/solve and share\n10–20% of positive excess surplus.", GOLD),
         ("2. ILLUSTRATIVE SCALE", "$10M/day cleared batch flow at\n15 bps excess surplus = $15k/day.\n15% take rate ≈ $820K ARR.", TEAL),
-        ("3. 90-DAY ROADMAP", "Testnet NetUID 776 live ->\nShadow CoW Swap auctions ->\nMainnet + dTAO buybacks.", INK),
+        ("3. APPLIED -> MAINNET", "Testnet NetUID 776 weights live ->\nShadow CoW Swap auctions ->\nMainnet + dTAO buybacks.", INK),
     ]
     cw = 520
     gap = 60
     for i, (head, body, col) in enumerate(pillars):
         x0 = 120 + i * (cw + gap)
-        y0 = 335
+        y0 = 325
         draw.rounded_rectangle([x0, y0, x0 + cw, y0 + 275], radius=10, fill=SURFACE, outline=BORDER, width=2)
         draw.rectangle([x0, y0, x0 + cw, y0 + 6], fill=col)
         draw.text((x0 + 34, y0 + 40), head, font=_load_font(25, bold=True, mono=True), fill=col)
         draw.multiline_text((x0 + 34, y0 + 102), body, font=_load_font(25), fill=INK, spacing=12)
 
-    draw.rounded_rectangle([120, 685, 1800, 915], radius=10, fill=ELEV, outline=GOLD, width=2)
-    draw.text((160, 725), "OPEN-SOURCE REPOSITORY & DOCUMENTATION", font=_load_font(22, bold=True, mono=True), fill=GOLD)
-    draw.text((160, 772), "https://github.com/koredeve/clearnet-subnet", font=_load_font(40, bold=True, mono=True), fill=INK)
+    draw.rounded_rectangle([120, 665, 1800, 955], radius=10, fill=ELEV, outline=GOLD, width=2)
+    draw.text((160, 702), "VERIFIED REPOSITORY, LIVE DASHBOARD & ON-CHAIN TESTNET PROOF", font=_load_font(21, bold=True, mono=True), fill=GOLD)
+    draw.text((160, 750), "GitHub:     https://github.com/koredeve/clearnet-subnet", font=_load_font(30, bold=True, mono=True), fill=INK)
+    draw.text((160, 804), "Dashboard:  https://clearnet-subnet.vercel.app", font=_load_font(30, bold=True, mono=True), fill=TEAL)
+    draw.text((160, 858), "Testnet:    https://testnet.taostats.io/extrinsic/8735675-0007  (NetUID 776)", font=_load_font(26, bold=True, mono=True), fill=GOLD)
     draw.text(
-        (160, 840),
-        "README.md   ·   docs/INCENTIVE_MECHANISM.md   ·   docs/GTM_PITCH.md   ·   docs/DEMO_SCRIPT.md",
-        font=_load_font(22, mono=True),
-        fill=TEAL,
+        (160, 910),
+        "README.md  ·  contracts/src/ClearNetSettlement.sol  ·  docs/INCENTIVE_MECHANISM.md",
+        font=_load_font(19, mono=True),
+        fill=MUTED,
     )
     img.save(out)
 
 
-def _synth_audio(text: str, out_aiff: Path, out_wav: Path) -> float:
-    subprocess.run(["say", "-v", "Daniel", "-r", "180", "-o", str(out_aiff), text], check=True)
-    # Pad 0.7s silence at end and convert to 48kHz stereo PCM WAV
+def _synth_audio(text: str, stem: Path, out_wav: Path) -> float:
+    raw_audio = stem.with_suffix(".mp3")
+    if EDGE_TTS_BIN.exists():
+        try:
+            subprocess.run(
+                [
+                    str(EDGE_TTS_BIN),
+                    "--voice", "en-US-AndrewNeural",
+                    "--rate=+3%",
+                    "--text", text,
+                    "--write-media", str(raw_audio),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except subprocess.CalledProcessError:
+            raw_audio = stem.with_suffix(".aiff")
+            subprocess.run(["say", "-v", "Daniel", "-r", "180", "-o", str(raw_audio), text], check=True)
+    else:
+        raw_audio = stem.with_suffix(".aiff")
+        subprocess.run(["say", "-v", "Daniel", "-r", "180", "-o", str(raw_audio), text], check=True)
+
     subprocess.run(
         [
-            "ffmpeg", "-y", "-i", str(out_aiff),
-            "-af", "apad=pad_dur=0.75",
+            "ffmpeg", "-y", "-i", str(raw_audio),
+            "-af", "apad=pad_dur=0.65,loudnorm=I=-14:TP=-1.5:LRA=11",
             "-ar", "48000", "-ac", "2",
             str(out_wav),
         ],
@@ -294,59 +390,123 @@ def _synth_audio(text: str, out_aiff: Path, out_wav: Path) -> float:
     return float(probe)
 
 
+def _concat_with_xfades(seg_mp4s: list[Path], durations: list[float], out_mp4: Path) -> None:
+    if len(seg_mp4s) == 1:
+        out_mp4.write_bytes(seg_mp4s[0].read_bytes())
+        return
+
+    cmd: list[str] = ["ffmpeg", "-y"]
+    for p in seg_mp4s:
+        cmd.extend(["-i", str(p)])
+
+    filter_parts: list[str] = []
+    n = len(seg_mp4s)
+
+    # Video xfade chain (shortens timeline by FADE_SEC at each boundary)
+    prev_v = "[0:v]"
+    cumulative = durations[0]
+    for i in range(1, n):
+        offset = cumulative - FADE_SEC
+        out_v = f"[v{i}]" if i < n - 1 else "[v_xf]"
+        filter_parts.append(
+            f"{prev_v}[{i}:v]xfade=transition=fade:duration={FADE_SEC:.3f}:offset={offset:.3f}{out_v}"
+        )
+        cumulative = offset + durations[i]
+        prev_v = out_v
+
+    total_dur = cumulative
+    fade_out_start = max(0.5, total_dur - 0.6)
+    filter_parts.append(f"[v_xf]fade=t=in:st=0:d=0.40,fade=t=out:st={fade_out_start:.3f}:d=0.60,format=yuv420p[vout]")
+
+    # Matching audio acrossfade chain (exact same FADE_SEC overlap per boundary)
+    prev_a = "[0:a]"
+    for i in range(1, n):
+        out_a = f"[a{i}]" if i < n - 1 else "[a_xf]"
+        filter_parts.append(f"{prev_a}[{i}:a]acrossfade=d={FADE_SEC:.3f}:c1=tri:c2=tri{out_a}")
+        prev_a = out_a
+    filter_parts.append(f"[a_xf]afade=t=in:st=0:d=0.25,afade=t=out:st={fade_out_start:.3f}:d=0.60[aout]")
+
+    cmd.extend([
+        "-filter_complex", ";".join(filter_parts),
+        "-map", "[vout]",
+        "-map", "[aout]",
+        "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+        "-movflags", "+faststart",
+        str(out_mp4),
+    ])
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def main() -> None:
-    shot_hero = SCRATCH / "shot_hero.png"
-    shot_full = SCRATCH / "shot_full.png"
+    shot_hero = SCRATCH / "shot_hero_v2.png"
+    shot_full = SCRATCH / "shot_full_v2.png"
     if not shot_hero.exists() or not shot_full.exists():
-        raise SystemExit(f"Missing dashboard screenshots in {SCRATCH}")
+        raise SystemExit(f"Missing v2 dashboard screenshots in {SCRATCH}")
 
     slides = [
         (
             "frame_01_intro.png",
             lambda p: make_frame_01_intro(p),
-            "Every on-chain swap across fragmented Uniswap V2, concentrated V3 ticks, and Curve pools loses real money to slippage and permissioned solver cartels. ClearNet turns optimal batch-auction clearing into an open, mathematically verifiable Bittensor subnet on Track 1.",
+            "Every on-chain swap across fragmented Uniswap V2, concentrated V3 ticks, and Curve pools loses value to slippage and closed solver cartels. ClearNet turns optimal batch-auction clearing into an open, deterministically verified Bittensor subnet—already live on Testnet NetUID 776 with applied on-chain weights and an atomic EVM settlement layer.",
         ),
         (
             "frame_02_topology.png",
             lambda p: make_frame_from_screenshot(
-                shot_hero, p, "LIVE CLEARING FLOOR", "CoW Ring Netting + V2 / V3 / Curve Split Routing", GOLD, crop_bottom=False
+                shot_hero,
+                p,
+                "LIVE CLEARING FLOOR",
+                "CoW Ring Netting + V2 / V3 / Curve Split Routing",
+                GOLD,
+                crop_box=(0, 0, 1920, 932),
             ),
-            "Here is the live ClearNet Clearing Floor dashboard running against our FastAPI gateway. Gold arcs show peer-to-peer Coincidence-of-Wants netting across opposing pairs and three-way rings with zero AMM fees. Teal chords split remaining whale orders across Uniswap V2, multi-tick V3, and Curve StableSwap pools.",
+            "Here is the live ClearNet Clearing Floor dashboard hosted on Vercel. Gold arcs highlight zero-fee Coincidence-of-Wants netting across opposing trades and three-way directed rings. Teal chords split remaining whale volume across Uniswap V2, multi-tick V3 bands, and Curve StableSwap pools.",
         ),
         (
             "frame_03_redteam.png",
             lambda p: make_frame_from_screenshot(
-                shot_full, p, "ANTI-GAMING & WEIGHTS", "Live Red-Team Slashing & 9-Miner Leaderboard", CRIMSON, crop_bottom=True
+                shot_full,
+                p,
+                "ANTI-GAMING & SYBIL CAP",
+                "sr25519 Commit-Reveal, Slashing & WTA Routing-Group Cap",
+                CRIMSON,
+                crop_box=(0, 610, 1920, 1745),
             ),
-            "Every miner signs commit and reveal payloads with a real Bittensor sr25519 hotkey. In the Red-Team Defense Feed and Leaderboard, conservation cheaters, double-spend pool attackers, and single-wei reveal tampers are all slashed to zero weight. Sybil clones are caught by broad economic-equivalence clustering and bounded by a winner-take-all routing-group cap: exact copies and inferior variants receive zero, distinct top routings share at most a capped one-over-g-to-the-1.5 allocation, and aggregate cluster weight never exceeds one best solver.",
+            "Every miner signs commit and reveal payloads with a Bittensor sr25519 hotkey. Conservation cheaters, double-spend pool attackers, and single-wei reveal tampers are slashed to zero weight. Sybil clones are caught by broad equivalence clustering and bounded by a winner-take-all routing-group cap: exact copies receive zero, distinct top routings share at most one-over-g-to-the-one-point-five, and aggregate cluster weight never beats one best solver.",
         ),
         (
-            "frame_04_proof.png",
-            lambda p: make_frame_04_proof(p),
-            "Across our 20-round live-price benchmark, the CoW hybrid solver captured over 83 thousand dollars in average CoW volume and earned 0.5225 weight, while all three attackers scored zero and the four-UID split cluster stayed capped at 0.4775 aggregate EMA. All 63 automated pytest tests pass and our dashboard builds cleanly. On Bittensor Testnet, NetUID 776 is live with three neurons and two ServeAxon miners; the live HTTP round submitted SetWeights commit 8735675-0007, timelocked for reveal at 05:13 UTC.",
+            "frame_04_testnet.png",
+            lambda p: make_frame_04_testnet(p),
+            "Across twenty live-price benchmark rounds, CoW hybrid captured over eighty-three thousand dollars in average CoW volume and earned 0.5225 weight, while all attackers scored zero and the four-UID split cluster stayed capped at 0.4775 aggregate EMA. On Bittensor Testnet NetUID 776, miners UID 1 and UID 2 registered ServeAxon endpoints, completed a real HTTP commit-reveal round, and submitted SetWeights extrinsic 8735675-0007—confirmed applied on-chain at block 8,735,958 with weights 0.5154 and 0.4846. Independent validators converge bit-for-bit on the same problem hash and u16 weights while rejecting unauthenticated commits.",
         ),
         (
-            "frame_05_gtm.png",
-            lambda p: make_frame_05_gtm(p),
-            "Commercially, wallets and DEX aggregators call our solve API and share 10 to 20 percent of positive excess surplus above baseline—a direct revenue path beyond emissions. Explore the full open-source repository and math spec at github dot com slash koredeve slash clearnet-subnet.",
+            "frame_05_settlement.png",
+            lambda p: make_frame_05_settlement(p),
+            "ClearNet also ships production consumer and settlement rails. Intents can be signed with EIP-712, checked directly inside verify plan, guarded against replay by NonceReplayGuard, and encoded into ClearNetSettlement dot sol calldata. All seven Foundry Solidity tests—including cross-language EIP-712 digest parity—all sixty-nine pytest tests, and GitHub Actions CI pass.",
+        ),
+        (
+            "frame_06_gtm.png",
+            lambda p: make_frame_06_gtm(p),
+            "Commercially, wallets and DEX aggregators hit our solve and settlement endpoints and share ten to twenty percent of positive excess surplus above baseline—aligning emissions with real orderflow revenue. Inspect the code, live dashboard, and NetUID 776 on-chain receipts today.",
         ),
     ]
 
     seg_mp4s: list[Path] = []
+    durations: list[float] = []
     for idx, (fname, renderer, script_text) in enumerate(slides, start=1):
         img_path = SCRATCH / fname
         renderer(img_path)
-        aiff_path = SCRATCH / f"voice_{idx:02d}.aiff"
-        wav_path = SCRATCH / f"voice_{idx:02d}.wav"
-        dur = _synth_audio(script_text, aiff_path, wav_path)
-        seg_path = SCRATCH / f"seg_{idx:02d}.mp4"
+        stem = SCRATCH / f"v2_voice_{idx:02d}"
+        wav_path = SCRATCH / f"v2_voice_{idx:02d}.wav"
+        dur = _synth_audio(script_text, stem, wav_path)
+        seg_path = SCRATCH / f"v2_seg_{idx:02d}.mp4"
         subprocess.run(
             [
                 "ffmpeg", "-y",
                 "-loop", "1", "-framerate", "30", "-t", f"{dur:.3f}", "-i", str(img_path),
                 "-i", str(wav_path),
                 "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
+                "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
                 "-shortest",
                 str(seg_path),
             ],
@@ -355,25 +515,11 @@ def main() -> None:
             stderr=subprocess.DEVNULL,
         )
         seg_mp4s.append(seg_path)
+        durations.append(dur)
         print(f"Rendered {seg_path.name} ({dur:.2f}s)")
 
-    concat_txt = SCRATCH / "concat.txt"
-    concat_txt.write_text("\n".join(f"file '{p}'" for p in seg_mp4s) + "\n", encoding="utf-8")
-
     OUT_REPO.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        [
-            "ffmpeg", "-y",
-            "-f", "concat", "-safe", "0", "-i", str(concat_txt),
-            "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
-            "-movflags", "+faststart",
-            str(OUT_REPO),
-        ],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    _concat_with_xfades(seg_mp4s, durations, OUT_REPO)
     OUT_DOWNLOADS.write_bytes(OUT_REPO.read_bytes())
     size_mb = OUT_REPO.stat().st_size / (1024 * 1024)
     print(f"Saved {OUT_REPO} ({size_mb:.2f} MB) and copy in {OUT_DOWNLOADS}")

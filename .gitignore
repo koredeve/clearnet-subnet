@@ -19,3 +19,4 @@ wallets/
 .DS_Store
 contracts/out/
 contracts/cache/
+data/clearnet-demo-v2.mp4

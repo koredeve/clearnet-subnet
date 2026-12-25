@@ -1,30 +1,30 @@
-# ClearNet — Demo Video Script (2:45)
+# ClearNet — Demo & Pitch Video Script (v2, ~2:15)
 
-**Target:** HackQuest Submission Video (Track 1: Build a Subnet)  
-**Setup before recording:**
-- Terminal 1: `.venv/bin/uvicorn clearnet.network.gateway:create_gateway_app --factory --port 8080`
-- Terminal 2: `cd dashboard && npm run dev`
-- Browser open to `http://localhost:5173` (Clearing Floor Dashboard)
-- Terminal 3 ready to show `pytest -v` summary and `deploy_testnet.py --dry-run` output.
+**Target:** HackQuest Final Submission Video (Track 1: Build a Subnet)  
+**Rendered Deliverable:** [`scripts/build_demo_video.py`](../scripts/build_demo_video.py) (`1920x1080`, `30fps`, `en-US-AndrewNeural` neural voiceover normalized to `-14 LUFS`, `0.45s` fade transitions).
 
 ---
 
-### [0:00 – 0:25] Hook & The Problem
-*Visual: ClearNet Clearing Floor Dashboard hero bar + Batch Clearing Topology.*  
-> "Every time a whale or wallet swaps on-chain across fragmented Uniswap V2, concentrated V3 ticks, and Curve pools, naive single-pool routing burns thousands of dollars in slippage. Intent protocols fix this with off-chain batch auctions—but today, solver markets are permissioned cartels. **ClearNet** turns optimal batch-auction clearing into a permissionless, mathematically verifiable Bittensor subnet."
+### Scene 1 — Intro & Thesis
+*Visual: Title card showing live Testnet `NetUID 776` badge, applied `SetWeights` (`8735675-0007`), `69` Pytest + `7` Foundry pass count, and `ClearNetSettlement.sol` EIP-712 escrow card.*
+> "Every on-chain swap across fragmented Uniswap V2, concentrated V3 ticks, and Curve pools loses value to slippage and closed solver cartels. ClearNet turns optimal batch-auction clearing into an open, deterministically verified Bittensor subnet—already live on Testnet NetUID 776 with applied on-chain weights and an atomic EVM settlement layer."
 
-### [0:25 – 0:55] How ClearNet Works (Architecture)
-*Visual: Hover across the hexagonal Batch Clearing Topology SVG.*  
-> "Every round, validators emit a cryptographically seeded batch of swap intents across 6 tokens and 11 heterogeneous pools: Uniswap V2, 5-band multi-tick Uniswap V3, and Curve StableSwap. Miners compete in a Bittensor `sr25519` commit-reveal window to maximize verified net surplus—combining zero-fee **gold CoW peer-to-peer netting** (including 3-way rings) with **teal multi-pool split routing**."
+### Scene 2 — Live Clearing Floor
+*Visual: ClearNet Clearing Floor Dashboard (`https://clearnet-subnet.vercel.app`) hero, KPI strip, hexagonal Batch Clearing Topology SVG (gold CoW rings + teal AMM splits), and Surplus vs Baseline Floor chart.*
+> "Here is the live ClearNet Clearing Floor dashboard hosted on Vercel. Gold arcs highlight zero-fee Coincidence-of-Wants netting across opposing trades and three-way directed rings. Teal chords split remaining whale volume across Uniswap V2, multi-tick V3 bands, and Curve StableSwap pools."
 
-### [0:55 – 1:35] Live Interactive Clearing Round
-*Visual: Click **Run Live Clearing Round** button in the top bar; watch KPI strip, SVG clearing ring, surplus chart, and leaderboard update live.*  
-> "Let's fire a live clearing round across 9 `sr25519`-signed FastAPI miners: 3 honest tiers, 3 red-team attackers, and 3 Sybil clones. In under two seconds, all 9 commit sealed SHA-256 hashes, reveal their plans, and are replayed sequentially against deep-copied AMM pools. Our `cow_ring_hybrid` solver nets opposing pairs and 3-way rings at mid-price, splits the residual whale trades across V2, V3, and Curve, and beats the greedy baseline by thousands of dollars in net surplus."
+### Scene 3 — Anti-Gaming & Sybil Cluster Cap
+*Visual: Red-Team Defense Feed and 9-Miner Leaderboard showing `sr25519` slashing (`0.0000` on conservation, double-spend, and reveal-tamper attackers) plus WTA routing-group cluster badges (`Sybil k=4`).*
+> "Every miner signs commit and reveal payloads with a Bittensor sr25519 hotkey. Conservation cheaters, double-spend pool attackers, and single-wei reveal tampers are slashed to zero weight. Sybil clones are caught by broad equivalence clustering and bounded by a winner-take-all routing-group cap: exact copies receive zero, distinct top routings share at most one-over-g-to-the-one-point-five, and aggregate cluster weight never beats one best solver."
 
-### [1:35 – 2:10] Anti-Gaming & Red-Team Proof
-*Visual: Point to Red-Team Defense Feed & Leaderboard table badges.*  
-> "Here's why this passes the 30% incentive-mechanism bar with zero LLM judges. Every token must satisfy exact integer conservation—no phantom minting, no double-spent ticks. Our conservation cheater (+15% fake output), double-spend pool attacker, and single-wei tampered reveal miner are all **slashed to `0.0000` weight**. Meanwhile, the 3 Sybil clones copying our split solver are caught by broad economic-equivalence clustering and bounded by our winner-take-all routing-group cluster cap—exact copies and inferior variants receive zero, distinct top routings share at most a capped `1/g^1.5` allocation, and aggregate cluster weight never exceeds one best solver."
+### Scene 4 — Verified Benchmark, Applied NetUID 776 Proof & Dual-Validator Consensus
+*Visual: 20-round live-price tournament table alongside Bittensor Testnet `NetUID 776` receipts (`8733479-6`, `8735407-0006`, `8735410-0006`, applied `8735675-0007` @ Block `8,735,958`) and Dual-Validator Consensus panel (`problem_hash` + `[35197, 30338]` + `--require-validator-auth` `403`).*
+> "Across twenty live-price benchmark rounds, CoW hybrid captured over eighty-three thousand dollars in average CoW volume and earned 0.5225 weight, while all attackers scored zero and the four-UID split cluster stayed capped at 0.4775 aggregate EMA. On Bittensor Testnet NetUID 776, miners UID 1 and UID 2 registered ServeAxon endpoints, completed a real HTTP commit-reveal round, and submitted SetWeights extrinsic 8735675-0007—confirmed applied on-chain at block 8,735,958 with weights 0.5154 and 0.4846. Independent validators converge bit-for-bit on the same problem hash and u16 weights while rejecting unauthenticated commits."
 
-### [2:10 – 2:45] Bittensor v11 Integration & GTM Close
-*Visual: Show Terminal 3 (`pytest -v` 100% green + `deploy_testnet.py --dry-run` showing Bittensor v11 pre-flight table and live `τ1.0` registration cost).*  
-> "ClearNet is built natively on **Bittensor SDK v11.3.17** using real `sr25519` keys, `subtensor.read('balance')`, `subtensor.read('metagraph')`, `bt.ServeAxon`, and `bt.SetWeights`—zero deprecated v9/v10 APIs. Commercially, wallets and aggregators hit our `/v1/solve` consumer gateway and share 10–20% of positive surplus above baseline—a clean path to sustainable revenue beyond emissions. That's ClearNet: permissionless, exact, adversarial-hardened clearing on Bittensor."
+### Scene 5 — EIP-712 Signed Intents & Atomic EVM Settlement
+*Visual: Architecture card covering `clearnet/settlement/eip712.py`, `NonceReplayGuard`, `POST /v1/settlement/encode`, and `contracts/src/ClearNetSettlement.sol` verified by `7/7` Foundry tests + `69/69` Pytest + Green CI.*
+> "ClearNet also ships production consumer and settlement rails. Intents can be signed with EIP-712, checked directly inside verify plan, guarded against replay by NonceReplayGuard, and encoded into ClearNetSettlement dot sol calldata. All seven Foundry Solidity tests—including cross-language EIP-712 digest parity—all sixty-nine pytest tests, and GitHub Actions CI pass."
+
+### Scene 6 — Go-To-Market & Call to Action
+*Visual: Surplus-share revenue pillars (`10–20%` positive excess surplus take rate) + verified links for GitHub, `https://clearnet-subnet.vercel.app`, and `https://testnet.taostats.io/extrinsic/8735675-0007`.*
+> "Commercially, wallets and DEX aggregators hit our solve and settlement endpoints and share ten to twenty percent of positive excess surplus above baseline—aligning emissions with real orderflow revenue. Inspect the code, live dashboard, and NetUID 776 on-chain receipts today."
