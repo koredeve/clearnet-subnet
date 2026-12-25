@@ -1,0 +1,102 @@
+{
+  "deployed_at_utc": "2026-12-25T02:51:20.424608+00:00",
+  "network": "test",
+  "netuid": 776,
+  "owner_coldkey": "5E2GMiBzSNmWjgguriTMxdzYbxWoS1QNUNQYLYuq9ifWidBs",
+  "registration_cost_tao": 1.0,
+  "wallets": {
+    "owner": {
+      "coldkey": "5E2GMiBzSNmWjgguriTMxdzYbxWoS1QNUNQYLYuq9ifWidBs",
+      "hotkey": null
+    },
+    "validator": {
+      "coldkey": "5CcJLpnsFMg92xaCRUJ7FHbgYyUCbgebnVqyveSVEp2EMiD9",
+      "hotkey": "5DtJvv5au6P7bGVypMtni881AxEkha9tHr9TeZAnuz9iTdAp"
+    },
+    "clearnet_test_miner1": {
+      "coldkey": "5FsPkKZpiXR2yKCT3FtTNAuGR8L7x8qy7YidpFVJtdmBGESy",
+      "hotkey": "5D59Ze1nRrz4K5uxoj9f5gf8DeZoeVFUZ5HULrPYEYdiTk1b"
+    },
+    "clearnet_test_miner2": {
+      "coldkey": "5GipEbegmq9Fgr6owWT5KdMGPWWjSiaBXfhGCyYCWjjY4orQ",
+      "hotkey": "5FKhKrNvGnJrLLgCDhz8c5tLPdcoW8beoVF3ntFjx715gTD4"
+    }
+  },
+  "transactions": {
+    "register_subnet": {
+      "netuid": 776,
+      "block_number": 8733479,
+      "block_hash": "0xc15bd6d5e98ca2b85a8053049938aeb9fd894f750aefc8cb17f108662447742e",
+      "extrinsic_id": "8733479-6",
+      "extrinsic_hash": "0x17a8232c0f34b4148770cb0b7f380b22c8fa4ae0dff8edb2347d63b613ff684c",
+      "explorer_url": "https://testnet.taostats.io/extrinsic/8733479-6",
+      "status": "finalized"
+    },
+    "start_call": {
+      "status": "active",
+      "first_emission_block": 8733481,
+      "schedule": {
+        "netuid": 776,
+        "registered_at": 8733479,
+        "start_call_delay": 0,
+        "earliest_start_block": 8733479,
+        "current_block": 8735224
+      },
+      "detail": "FirstEmissionBlockNumber is already set."
+    },
+    "transfers": [],
+    "neurons": [
+      {
+        "role": "validator",
+        "coldkey": "5CcJLpnsFMg92xaCRUJ7FHbgYyUCbgebnVqyveSVEp2EMiD9",
+        "hotkey": "5DtJvv5au6P7bGVypMtni881AxEkha9tHr9TeZAnuz9iTdAp",
+        "status": "already_registered"
+      },
+      {
+        "role": "clearnet_test_miner1",
+        "coldkey": "5FsPkKZpiXR2yKCT3FtTNAuGR8L7x8qy7YidpFVJtdmBGESy",
+        "hotkey": "5D59Ze1nRrz4K5uxoj9f5gf8DeZoeVFUZ5HULrPYEYdiTk1b",
+        "status": "registered",
+        "extrinsic_id": "8735230-0007",
+        "block_hash": "0xd0f6198c29c11414e21689e042a4b400dde77029a1e72c701cfc1c6765725252",
+        "explorer_url": null,
+        "fee": "\u03c40.001197915",
+        "message": "Success",
+        "error": null,
+        "raw": {
+          "success": "True",
+          "message": "Success",
+          "block_hash": "0xd0f6198c29c11414e21689e042a4b400dde77029a1e72c701cfc1c6765725252",
+          "extrinsic_id": "8735230-0007",
+          "fee_tao": "0.001197915",
+          "data": "{'shield_carrier_extrinsic_hash': '0xe08117498e02fd34edf4e1354c9eb5d36cd8d00ffa25fcac6f9da8a52c2454cd', 'shielded': True, 'inner_extrinsic_hash': '0xb96af44784a1e4af77ecd2644f5bf0ad91df4f40131395f83e0819bab7c915c2', 'shield_carrier_fee_rao': 113298, 'shield_inner_fee_rao': 1084617}"
+        }
+      },
+      {
+        "role": "clearnet_test_miner2",
+        "coldkey": "5GipEbegmq9Fgr6owWT5KdMGPWWjSiaBXfhGCyYCWjjY4orQ",
+        "hotkey": "5FKhKrNvGnJrLLgCDhz8c5tLPdcoW8beoVF3ntFjx715gTD4",
+        "status": "registered",
+        "extrinsic_id": "8735235-0007",
+        "block_hash": "0x63ffcf1a3d5a73ed5505e8371a443614b95ad3b94a539b5725ec14b2a6aa2b8d",
+        "explorer_url": null,
+        "fee": "\u03c40.001197915",
+        "message": "Success",
+        "error": null,
+        "raw": {
+          "success": "True",
+          "message": "Success",
+          "block_hash": "0x63ffcf1a3d5a73ed5505e8371a443614b95ad3b94a539b5725ec14b2a6aa2b8d",
+          "extrinsic_id": "8735235-0007",
+          "fee_tao": "0.001197915",
+          "data": "{'shield_carrier_extrinsic_hash': '0xe6d193bd03e81b554c92c4d1a5eaaebc209b20df9c87aafc31ac6a5441cb5682', 'shielded': True, 'inner_extrinsic_hash': '0x90d0ea2cc85da39b86290b06c88c0c1ddac5f40b5f27a104901fb07d43bae713', 'shield_carrier_fee_rao': 113298, 'shield_inner_fee_rao': 1084617}"
+        }
+      }
+    ],
+    "validator_stake": {
+      "status": "ok",
+      "stake_tao": 8479.507952134,
+      "validator_permit": true
+    }
+  }
+}

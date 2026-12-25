@@ -58,18 +58,21 @@ Run locally via `.venv/bin/python scripts/run_benchmark.py` (live CoinGecko spot
 ---
 
 ## Live Bittensor Testnet Status
-- **Network:** `test` (Bittensor SDK `11.3.17`)
-- **Queried Subnet Registration Cost:** `τ1.000000000` (`NetworkMinLockCost = 1,000,000,000 rao`)
-- **Status (Not Yet Live on Testnet):** Dedicated testnet-only wallets created locally in `~/.bittensor/wallets/`. Live `btcli -n test query balance` verified **`τ2.000000000`** on `clearnet_test_owner`. Chain-wide `NetworkRateLimit` is `720` blocks (`NetUID 772` at block `8,730,599`; next open slot at block **`8,731,319`** — ready for `.venv/bin/python scripts/deploy_testnet.py --execute` as soon as the window opens; `start_call_delay = 0`).
+- **Status:** **LIVE on Bittensor Testnet (`test`) — NetUID `776` (Active)**
+- **Network / SDK:** `test` (Bittensor SDK `11.3.17`, `subnet_is_active = True`, `tempo = 360`, `weights_rate_limit = 100`, `commit_reveal_weights_enabled = True`)
+- **Subnet Registration (`RegisterSubnet`):** Block **`8,733,479`** (`0xc15bd6d5e98ca2b85a8053049938aeb9fd894f750aefc8cb17f108662447742e`) · Extrinsic **`8733479-6`** (`0x17a8232c0f34b4148770cb0b7f380b22c8fa4ae0dff8edb2347d63b613ff684c`) · Lock Cost `τ1.000000000` · [Taostats Explorer](https://testnet.taostats.io/extrinsic/8733479-6)
+- **Activation (`FirstEmissionBlockNumber`):** Block **`8,733,481`**
+- **Live On-Chain `SetWeights` Proof (`sn776_blk8735240`):** Block **`8,735,244`** (`0x4ee4f7911a9cb5250924bfe9e77ce5a91b3c47baf7f769fd588fb19d38c935f3`) · Extrinsic **`8735244-0006`** (`uids=[0, 1]`, `weights=[0.5069, 0.4931]`) · [Taostats Explorer](https://testnet.taostats.io/extrinsic/8735244-0006)
+- **Proof Artifacts (Public On-Chain Receipts Only):** [`data/testnet_deployment.json`](data/testnet_deployment.json) & [`data/testnet_live_proof.json`](data/testnet_live_proof.json)
 
-| Role | Coldkey SS58 | Hotkey SS58 |
-|---|---|---|
-| `owner` | `5E2GMiBzSNmWjgguriTMxdzYbxWoS1QNUNQYLYuq9ifWidBs` | *(bound to `validator` hotkey `5DtJvv...` on `RegisterSubnet`)* |
-| `validator` | `5CcJLpnsFMg92xaCRUJ7FHbgYyUCbgebnVqyveSVEp2EMiD9` | `5DtJvv5au6P7bGVypMtni881AxEkha9tHr9TeZAnuz9iTdAp` |
-| `miner1` | `5FsPkKZpiXR2yKCT3FtTNAuGR8L7x8qy7YidpFVJtdmBGESy` | `5D59Ze1nRrz4K5uxoj9f5gf8DeZoeVFUZ5HULrPYEYdiTk1b` |
-| `miner2` | `5GipEbegmq9Fgr6owWT5KdMGPWWjSiaBXfhGCyYCWjjY4orQ` | `5FKhKrNvGnJrLLgCDhz8c5tLPdcoW8beoVF3ntFjx715gTD4` |
+| UID / Role | Coldkey SS58 | Hotkey SS58 | Registration / Permit |
+|---|---|---|---|
+| `owner` | `5E2GMiBzSNmWjgguriTMxdzYbxWoS1QNUNQYLYuq9ifWidBs` | *(UID 0 bound to `validator` hotkey)* | Subnet Owner (`τ1.000000` locked) |
+| **UID 0** (`validator`) | `5CcJLpnsFMg92xaCRUJ7FHbgYyUCbgebnVqyveSVEp2EMiD9` | `5DtJvv5au6P7bGVypMtni881AxEkha9tHr9TeZAnuz9iTdAp` | `validator_permit = True` (`stake = 8,479.51` alpha) |
+| **UID 1** (`clearnet_test_miner1`) | `5FsPkKZpiXR2yKCT3FtTNAuGR8L7x8qy7YidpFVJtdmBGESy` | `5D59Ze1nRrz4K5uxoj9f5gf8DeZoeVFUZ5HULrPYEYdiTk1b` | Registered (`8735230-0007`) |
+| **UID 2** (`clearnet_test_miner2`) | `5GipEbegmq9Fgr6owWT5KdMGPWWjSiaBXfhGCyYCWjjY4orQ` | `5FKhKrNvGnJrLLgCDhz8c5tLPdcoW8beoVF3ntFjx715gTD4` | Registered (`8735235-0007`) |
 
-*(No mnemonics or private keys are stored in or committed to this repository.)*
+*(Note: [`data/testnet_deployment.json`](data/testnet_deployment.json) and [`data/testnet_live_proof.json`](data/testnet_live_proof.json) contain strictly public SS58 addresses and on-chain transaction receipts — zero mnemonics or private keys are stored in or committed to this repository.)*
 
 ---
 

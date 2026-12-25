@@ -508,12 +508,33 @@ def main() -> None:
         print(f"[BLOCKED] Failed to query live subnet registration cost on '{args.network}': {exc}")
         raise SystemExit(2)
 
-    # Full budget: registration + priority tip + top-ups for each target coldkey + fee buffer
-    required_tao = reg_cost + args.tip_tao + (args.fund_tao * len(fund_targets)) + 0.05
-
     owner_ss58 = owner_w.coldkeypub.ss58_address
     val_hotkey = val_w.hotkeypub.ss58_address
     owner_bal = _parse_tao(sub.read("balance", coldkey_ss58=owner_ss58))
+
+    out_path = ROOT / "data" / "testnet_deployment.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    existing_deploy: dict[str, Any] = {}
+    if out_path.exists():
+        try:
+            existing_deploy = json.loads(out_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            existing_deploy = {}
+
+    existing_netuid: int | None = existing_deploy.get("netuid")
+    if existing_netuid is None:
+        existing_netuid = _find_existing_owned_netuid(sub, owner_ss58)
+
+    bal_map: dict[str, float] = {}
+    for role, w in fund_targets:
+        bal_map[role] = _parse_tao(sub.read("balance", coldkey_ss58=w.coldkeypub.ss58_address))
+
+    if existing_netuid is not None:
+        pending_fund_tao = sum(args.fund_tao for role, _w in fund_targets if bal_map[role] < 0.1)
+        required_tao = (pending_fund_tao + 0.02) if pending_fund_tao > 0 else 0.0
+    else:
+        # Full budget: registration + priority tip + top-ups for each target coldkey + fee buffer
+        required_tao = reg_cost + args.tip_tao + (args.fund_tao * len(fund_targets)) + 0.05
 
     rows: list[tuple[str, str, str, float]] = [
         ("owner", owner_ss58, "(owner coldkey)", owner_bal),
@@ -521,7 +542,7 @@ def main() -> None:
             "validator",
             val_w.coldkeypub.ss58_address,
             val_hotkey,
-            _parse_tao(sub.read("balance", coldkey_ss58=val_w.coldkeypub.ss58_address)),
+            bal_map["validator"],
         ),
     ]
     for m_name, mw in miner_wallets:
@@ -530,11 +551,13 @@ def main() -> None:
                 m_name,
                 mw.coldkeypub.ss58_address,
                 mw.hotkeypub.ss58_address,
-                _parse_tao(sub.read("balance", coldkey_ss58=mw.coldkeypub.ss58_address)),
+                bal_map[m_name],
             )
         )
 
     print(f"\n=== ClearNet Bittensor Pre-Flight ({args.network}) ===")
+    if existing_netuid is not None:
+        print(f"Existing owned NetUID    : {existing_netuid} (resume mode)")
     print(f"Subnet registration cost : τ{reg_cost:.6f}")
     print(f"Recommended owner balance: τ{required_tao:.6f}")
     print(f"Mode                     : {'LIVE EXECUTE' if args.execute else 'DRY-RUN'}\n")
@@ -561,21 +584,10 @@ def main() -> None:
         )
         raise SystemExit(2)
 
-    out_path = ROOT / "data" / "testnet_deployment.json"
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    existing_deploy: dict[str, Any] = {}
-    if out_path.exists():
-        try:
-            existing_deploy = json.loads(out_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            existing_deploy = {}
-
     tx_log: dict[str, Any] = dict(existing_deploy.get("transactions", {}))
 
     # 1. Idempotent subnet registration (resume existing netuid if already deployed or owned)
-    netuid: int | None = existing_deploy.get("netuid")
-    if netuid is None:
-        netuid = _find_existing_owned_netuid(sub, owner_ss58)
+    netuid: int | None = existing_netuid
     if netuid is not None:
         netuid = int(netuid)
         print(f"1/5 Resuming existing deployment on NetUID {netuid} (skipping RegisterSubnet).")
@@ -652,10 +664,11 @@ def main() -> None:
         else:
             print(f"    -> {role} already holds τ{cur:.4f}")
 
-    # 4. Burned-register any hotkeys not already registered on netuid
+    # 4. Burned-register any hotkeys not already registered on netuid (respect max_regs_per_block=1)
     print(f"4/5 Registering hotkeys on NetUID {netuid}...")
     existing_hks = _registered_hotkeys(sub, netuid)
     tx_log["neurons"] = []
+    registered_in_run = 0
     for role, target_w in fund_targets:
         hk = target_w.hotkeypub.ss58_address
         if hk in existing_hks:
@@ -669,10 +682,14 @@ def main() -> None:
             )
             print(f"    -> Skipping {role} hotkey {hk} (already registered on NetUID {netuid})")
             continue
+        if registered_in_run > 0:
+            print("    -> Waiting 1 block for max_regs_per_block=1 before next registration...")
+            sub.wait_for_block()
         try:
             b_res = sub.execute(bt.BurnedRegister(netuid=netuid, hotkey_ss58=hk), target_w)
             if hasattr(b_res, "raise_for_failure"):
                 b_res.raise_for_failure()
+            registered_in_run += 1
             b_rec = _result_record(b_res)
             tx_log["neurons"].append(
                 {

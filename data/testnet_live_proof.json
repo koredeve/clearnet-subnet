@@ -1,0 +1,62 @@
+{
+  "verified_at_utc": "2026-12-25T02:53:04.268448+00:00",
+  "network": "test",
+  "netuid": 776,
+  "round_id": "sn776_blk8735240",
+  "epoch_block": 8735240,
+  "baseline_surplus_usdc": 18754.41146,
+  "metagraph_neurons": [
+    {
+      "uid": 0,
+      "hotkey": "5DtJvv5au6P7bGVypMtni881AxEkha9tHr9TeZAnuz9iTdAp",
+      "coldkey": "5E2GMiBzSNmWjgguriTMxdzYbxWoS1QNUNQYLYuq9ifWidBs",
+      "stake_tao": 8479.507952134,
+      "validator_permit": true,
+      "axon_ip": "",
+      "axon_port": 0
+    },
+    {
+      "uid": 1,
+      "hotkey": "5D59Ze1nRrz4K5uxoj9f5gf8DeZoeVFUZ5HULrPYEYdiTk1b",
+      "coldkey": "5FsPkKZpiXR2yKCT3FtTNAuGR8L7x8qy7YidpFVJtdmBGESy",
+      "stake_tao": 0.0,
+      "validator_permit": false,
+      "axon_ip": "",
+      "axon_port": 0
+    },
+    {
+      "uid": 2,
+      "hotkey": "5FKhKrNvGnJrLLgCDhz8c5tLPdcoW8beoVF3ntFjx715gTD4",
+      "coldkey": "5GipEbegmq9Fgr6owWT5KdMGPWWjSiaBXfhGCyYCWjjY4orQ",
+      "stake_tao": 0.0,
+      "validator_permit": false,
+      "axon_ip": "",
+      "axon_port": 0
+    }
+  ],
+  "weights_submitted": {
+    "0": 0.5068540982652847,
+    "1": 0.49314590173471534,
+    "2": 0.0
+  },
+  "set_weights_result": {
+    "submitted": true,
+    "dry_run": false,
+    "network": "test",
+    "netuid": 776,
+    "uids": [
+      0,
+      1
+    ],
+    "weights": [
+      0.5068540982652847,
+      0.49314590173471534
+    ],
+    "extrinsic_id": "8735244-0006",
+    "block_hash": "0x4ee4f7911a9cb5250924bfe9e77ce5a91b3c47baf7f769fd588fb19d38c935f3",
+    "explorer_url": "https://testnet.taostats.io/extrinsic/8735244-0006",
+    "tx_hash": "0xece9b2d7fc06a3d4e8f39d45aa7460846c1e69c7f5146e6e696a5bad4e926a0d",
+    "block_number": 8735244,
+    "detail": "planned=Plan msg=Success"
+  }
+}
