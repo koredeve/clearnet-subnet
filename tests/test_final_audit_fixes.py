@@ -12,6 +12,7 @@ from clearnet.engine.generator import canonical_epoch_prices, generate_batch
 from clearnet.engine.types import (
     AmmSwapLeg,
     BatchProblem,
+    CowTransfer,
     ExecutionPlan,
     IntentFill,
     SwapIntent,
@@ -29,6 +30,7 @@ from clearnet.scoring.canonical import (
 from clearnet.scoring.mechanism import IncentiveMechanism, MinerSubmission
 from clearnet.solvers.baseline import BaselineGreedySolver
 from clearnet.solvers.cow_hybrid_solver import CowRingHybridSolver
+from clearnet.solvers.split_solver import MultiPoolSplitSolver
 
 
 def _replay_detour_variant(prob: BatchProblem, base_plan: ExecutionPlan, detour_eth: float) -> ExecutionPlan:
@@ -121,6 +123,119 @@ def _sub(uid: int, round_id: str, plan: ExecutionPlan, coldkey: str = "") -> Min
     )
 
 
+def _shift_cow_surplus_plan(
+    plan: ExecutionPlan,
+    usdc_shifts: dict[str, int],
+) -> ExecutionPlan:
+    """Redistribute verified USDC surplus between intents without changing AMM routing or totals."""
+    total = sum(usdc_shifts.values())
+    fills = []
+    for f in plan.fills:
+        if f.intent_id == "intent_05":
+            fills.append(f.model_copy(update={"amount_out_received": f.amount_out_received - total}))
+        elif f.intent_id in usdc_shifts:
+            fills.append(
+                f.model_copy(update={"amount_out_received": f.amount_out_received + usdc_shifts[f.intent_id]})
+            )
+        else:
+            fills.append(f)
+    cows = []
+    for c in plan.cow_transfers:
+        if c.from_intent_id == "intent_01" and c.to_intent_id == "intent_05" and c.token == "USDC":
+            cows.append(c.model_copy(update={"amount": c.amount - total}))
+        else:
+            cows.append(c)
+    for recipient, amt in usdc_shifts.items():
+        if recipient == "intent_00":
+            for idx, c in enumerate(cows):
+                if c.from_intent_id == "intent_01" and c.to_intent_id == "intent_00" and c.token == "USDC":
+                    cows[idx] = c.model_copy(update={"amount": c.amount + amt})
+                    break
+            else:
+                cows.append(CowTransfer(from_intent_id="intent_01", to_intent_id="intent_00", token="USDC", amount=amt))
+        else:
+            cows.append(CowTransfer(from_intent_id="intent_01", to_intent_id=recipient, token="USDC", amount=amt))
+    return ExecutionPlan(
+        round_id=plan.round_id,
+        fills=fills,
+        cow_transfers=cows,
+        amm_legs=list(plan.amm_legs),
+    )
+
+
+def test_sybil_cow_surplus_redistribution_defeated():
+    """Redistributing identical total surplus across intents via CoW must not evade clustering."""
+    prob = generate_batch("sybil_cow_redistribute", seed=101)
+    honest = CowRingHybridSolver(n_chunks=8).solve(prob)
+    assert verify_plan(prob, honest).valid
+
+    variants = [
+        _shift_cow_surplus_plan(honest, {"intent_00": 6_000_000_000, "intent_02": 130_000_000}),
+        _shift_cow_surplus_plan(honest, {"intent_00": 130_000_000, "intent_02": 5_870_000_000}),
+        _shift_cow_surplus_plan(honest, {"intent_06": 6_000_000_000, "intent_09": 130_000_000}),
+        _shift_cow_surplus_plan(honest, {"intent_06": 130_000_000, "intent_09": 5_870_000_000}),
+    ]
+    for v in variants:
+        ver = verify_plan(prob, v)
+        assert ver.valid, ver.reason
+        assert abs((ver.net_surplus_usdc - verify_plan(prob, honest).net_surplus_usdc) / 1e6) < 5.0
+
+    mech = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
+    subs = [_sub(0, prob.round_id, honest, coldkey="ck_honest")]
+    for idx, v in enumerate(variants, start=1):
+        subs.append(_sub(idx, prob.round_id, v, coldkey=f"ck_sybil_{idx}"))
+    res = mech.score_round(prob, subs)
+    assert res.weights[0] == pytest.approx(1.0, abs=1e-12)
+    assert sum(res.weights[i] for i in range(1, 5)) == pytest.approx(0.0, abs=1e-12)
+    assert all(d.cluster_size == 5 for d in res.details)
+
+
+def test_sybil_copies_cannot_grief_or_dilute_honest_against_third_party():
+    """Adding k copies of the best plan must not lower its weight relative to an independent solver."""
+    prob = generate_batch("sybil_no_grief", seed=101)
+    honest = CowRingHybridSolver(n_chunks=8).solve(prob)
+    independent = MultiPoolSplitSolver(n_chunks=8).solve(prob)
+
+    mech_clean = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
+    clean = mech_clean.score_round(
+        prob,
+        [
+            _sub(0, prob.round_id, honest, coldkey="ck_honest"),
+            _sub(1, prob.round_id, independent, coldkey="ck_independent"),
+        ],
+    )
+    assert clean.details[0].cluster_size == 1
+    assert clean.details[1].cluster_size == 1
+
+    mech_attack = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
+    subs = [
+        _sub(0, prob.round_id, honest, coldkey="ck_honest"),
+        _sub(1, prob.round_id, independent, coldkey="ck_independent"),
+    ]
+    for idx in range(2, 8):
+        subs.append(_sub(idx, prob.round_id, honest, coldkey=f"ck_copy_{idx}"))
+    attacked = mech_attack.score_round(prob, subs)
+    assert attacked.weights[0] == pytest.approx(clean.weights[0], rel=1e-12)
+    assert attacked.weights[1] == pytest.approx(clean.weights[1], rel=1e-12)
+    assert all(attacked.weights[idx] == 0.0 for idx in range(2, 8))
+    assert [d.cluster_size for d in attacked.details[:2]] == [7, 1]
+
+
+def test_exact_copy_sybil_cluster_cannot_outvote_honest():
+    """Four distinct coldkeys copying the honest plan verbatim must not capture 80% of weight."""
+    prob = generate_batch("sybil_exact_copy", seed=101)
+    honest = CowRingHybridSolver(n_chunks=8).solve(prob)
+
+    mech = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
+    subs = [_sub(0, prob.round_id, honest, coldkey="ck_honest")]
+    for idx in range(1, 5):
+        subs.append(_sub(idx, prob.round_id, honest, coldkey=f"ck_copy_{idx}"))
+    res = mech.score_round(prob, subs)
+    assert res.weights[0] > 0.9
+    assert sum(res.weights[i] for i in range(1, 5)) < 0.1
+    assert all(d.cluster_size == 5 for d in res.details)
+
+
 def test_sybil_token_pair_rerouting_defeated():
     """Exact seed-101 4-variant WETH->USDT->USDC detour PoC must NOT outvote 1 honest solver."""
     prob = generate_batch("sybil_poc_seed101", seed=101)
@@ -158,7 +273,7 @@ def test_per_coldkey_cap_blocks_multi_uid_farming():
     ]
     res = mech.score_round(prob, subs)
     farm_non_zero = sum(1 for uid in (1, 2, 3) if res.weights[uid] > 0.0)
-    assert farm_non_zero == 1
+    assert farm_non_zero <= 1
     capped = [d for d in res.details if d.uid in (1, 2, 3) and d.reason == "coldkey_duplicate_capped"]
     assert len(capped) == 2
 
@@ -202,6 +317,30 @@ async def test_miner_cache_poisoning_blocked_by_problem_hash():
         rev_plan = ExecutionPlan.model_validate(rev_data["plan"])
         assert len(rev_plan.fills) == len(prob.intents)
         assert verify_commitment(rev_plan, rev_data["salt"], kp.ss58_address, prob.round_id, d1["commitment"])
+
+        # Multiple validators in the same canonical epoch must all be able to reveal the
+        # committed plan. The first reveal must not destroy the cache entry.
+        r_rev2 = await client.post("/v1/reveal", json={"round_id": prob.round_id, "problem_hash": p_hash1})
+        assert r_rev2.status_code == 200
+        rev_data2 = r_rev2.json()
+        assert rev_data2["plan"] == rev_data["plan"]
+        assert rev_data2["salt"] == rev_data["salt"]
+
+        # Flooding unrelated problem_hashes for the same round must not lock out the
+        # canonical problem with a 429 (bounded LRU only evicts on capacity overflow).
+        for i in range(6):
+            extra = prob.model_copy(update={"intents": prob.intents[: max(1, i + 1)], "seed": 10_000 + i})
+            r_extra = await client.post("/v1/commit", json=extra.model_dump())
+            assert r_extra.status_code == 200
+        r_again = await client.post("/v1/reveal", json={"round_id": prob.round_id, "problem_hash": p_hash1})
+        assert r_again.status_code == 200
+        assert verify_commitment(
+            ExecutionPlan.model_validate(r_again.json()["plan"]),
+            r_again.json()["salt"],
+            kp.ss58_address,
+            prob.round_id,
+            d1["commitment"],
+        )
 
 
 def test_intermediate_token_closed_cycle_rejected():

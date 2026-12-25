@@ -58,5 +58,17 @@
     "tx_hash": "0xece9b2d7fc06a3d4e8f39d45aa7460846c1e69c7f5146e6e696a5bad4e926a0d",
     "block_number": 8735244,
     "detail": "planned=Plan msg=Success"
+  },
+  "reveal_verification": {
+    "verified_at_utc": "2026-12-25T04:01:55.506067+00:00",
+    "block": 8735590,
+    "timelocked_commits_remaining": 0,
+    "applied_weights": {
+      "0": {
+        "0": 0.5068523875079274,
+        "1": 0.49314761249207256
+      }
+    },
+    "detail": "Auto-revealed after 2026-12-25T04:01:03Z; verified via subtensor.read('weights', netuid=776) and timelocked_weight_commits empty."
   }
 }

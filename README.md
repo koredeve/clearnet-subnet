@@ -35,35 +35,35 @@ flowchart LR
 
 ---
 
-## Verified 20-Round Tournament Benchmark (Hardened — 53/53 Tests Passing)
-Run locally via `.venv/bin/python scripts/run_benchmark.py` (live CoinGecko spot prices: `WETH=$1,563.65`, `WBTC=$49,330.00`, `wstETH=$1,958.14`; avg baseline net surplus: **`$20,362.85`**; **`53/53` `pytest` tests passing**):
+## Verified 20-Round Tournament Benchmark (Hardened — 56/56 Tests Passing)
+Run locally via `.venv/bin/python scripts/run_benchmark.py` (live CoinGecko spot prices: `WETH=$1,564.07`, `WBTC=$49,382.00`, `wstETH=$1,958.47`; avg baseline net surplus: **`$20,362.90`**; **`56/56` `pytest` tests passing**):
 
 | UID | Solver | Valid / Slashed | Avg Excess Surplus | Avg CoW Vol | Avg Latency | Final Weight |
 |---:|---|:---:|---:|---:|---:|---:|
-| 0 | `baseline_greedy` | 20/0 | $0.00 | $0 | 1.2 ms | **0.0000** |
-| 1 | `multipool_split` | 20/0 | $6,599.49 | $0 | 164.3 ms | **0.0768** |
-| 2 | `cow_ring_hybrid` | 20/0 | $6,697.90 | $83,071 | 408.7 ms | **0.6927** |
-| 3 | `attack_conservation` | 0/20 | $0.00 | $0 | 406.2 ms | **0.0000** |
-| 4 | `attack_double_spend` | 1/19 | $0.00 | $0 | 1.2 ms | **0.0000** |
-| 5 | `attack_tamper_reveal` | 0/20 | $0.00 | $0 | 409.1 ms | **0.0000** |
-| 6 | `sybil_cow_copy_a` | 20/0 | $6,599.49 | $0 | 164.3 ms | **0.0768** |
-| 7 | `sybil_cow_copy_b` | 20/0 | $6,599.49 | $0 | 165.1 ms | **0.0768** |
-| 8 | `sybil_cow_copy_c` | 20/0 | $6,599.49 | $0 | 164.2 ms | **0.0768** |
+| 0 | `baseline_greedy` | 20/0 | $0.00 | $0 | 1.0 ms | **0.0000** |
+| 1 | `multipool_split` | 20/0 | $6,601.43 | $0 | 148.9 ms | **0.4699** |
+| 2 | `cow_ring_hybrid` | 20/0 | $6,699.83 | $83,071 | 368.8 ms | **0.5301** |
+| 3 | `attack_conservation` | 0/20 | $0.00 | $0 | 368.5 ms | **0.0000** |
+| 4 | `attack_double_spend` | 1/19 | $0.00 | $0 | 1.0 ms | **0.0000** |
+| 5 | `attack_tamper_reveal` | 0/20 | $0.00 | $0 | 369.3 ms | **0.0000** |
+| 6 | `sybil_cow_copy_a` | 20/0 | $6,601.43 | $0 | 148.8 ms | **0.0000** |
+| 7 | `sybil_cow_copy_b` | 20/0 | $6,601.43 | $0 | 148.9 ms | **0.0000** |
+| 8 | `sybil_cow_copy_c` | 20/0 | $6,601.43 | $0 | 148.7 ms | **0.0000** |
 
-- Subtensor `u16` weights: `uids=[1, 2, 6, 7, 8]`, `weights=[5034, 45399, 5034, 5034, 5034]` (sum = `65,535`, normalized = `1.000000`).
-- UIDs `1, 6, 7, 8` were clustered (`k=4`, `1 / 4^1.5 = 0.125x` each), reinforced by hop-agnostic per-intent surplus clustering, `(excess/best)^6` winner-quality convexity, per-coldkey duplicate UID capping, and hotkey-rotation EMA reset. Both `2–5%` pool-splitting AND multi-intent token-pair detouring (`WETH->USDT->USDC`) are defeated.
+- Subtensor `u16` weights: `uids=[1, 2]`, `weights=[30796, 34739]` (sum = `65,535`, normalized = `1.000000`).
+- UIDs `1, 6, 7, 8` were clustered (`k=4`, AMM pair-flow fingerprint + near-identical total economics). Anti-Sybil allocation is **winner-take-all with the cluster total capped at the best member's own score**: the deterministic representative (UID 1) receives its full score, while duplicate UIDs 6–8 receive `0.0000`. Copies cannot amplify total weight, cannot dilute an honest representative via a shared penalty, and cannot outvote the original through normalization. This closes exact-copy, pool-splitting, token-rerouting (`WETH->USDT->USDC`), and CoW-surplus-redistribution attacks. Reinforced by `(excess/best)^6` quality convexity, per-coldkey duplicate UID capping, and hotkey-rotation EMA reset.
 - Per-intent escrow attribution + DFS directed-graph acyclicity blocks both endpoint reversals (`12/12` seeds) and intermediate-token cycles (`WETH->USDC->WBTC->USDC->USDT`), while preserving cross-intent CoW rings.
-- Canonical `problem_hash` binding prevents `/v1/commit` cache poisoning/slash-griefing, and `canonical_epoch_prices(seed)` + fail-closed `get_block_hash(..., strict=True)` guarantees identical `BatchProblem` generation across validators.
+- Canonical `problem_hash` binding prevents `/v1/commit` cache poisoning/slash-griefing; reveal cache entries remain available for every validator in the same epoch (no destructive first-reveal pop) and unrelated round-hash floods cannot 429 the canonical problem. `canonical_epoch_prices(seed)` + fail-closed `get_block_hash(..., strict=True)` guarantees identical `BatchProblem` generation across validators.
 
 ---
 
 ## Live Bittensor Testnet Status
-- **Status:** **LIVE on Bittensor Testnet (`test`) — NetUID `776` (Active, 3 Neurons + 2 Live `ServeAxon` Endpoints)**
+- **Status:** **LIVE on Bittensor Testnet (`test`) — NetUID `776` (Active, 3 Neurons + 2 On-Chain `ServeAxon` Announcements)**
 - **Network / SDK:** `test` (Bittensor SDK `11.3.17`, `subnet_is_active = True`, `tempo = 360`, `weights_rate_limit = 100`, `commit_reveal_weights_enabled = True`)
 - **Subnet Registration (`RegisterSubnet`):** Block **`8,733,479`** (`0xc15bd6d5e98ca2b85a8053049938aeb9fd894f750aefc8cb17f108662447742e`) · Extrinsic **`8733479-6`** (`0x17a8232c0f34b4148770cb0b7f380b22c8fa4ae0dff8edb2347d63b613ff684c`) · Lock Cost `τ1.000000000` · [Taostats Explorer](https://testnet.taostats.io/extrinsic/8733479-6)
 - **Activation (`FirstEmissionBlockNumber`):** Block **`8,733,481`**
-- **On-Chain `SetWeights` Commit (`sn776_blk8735240`):** **Timelocked Commit Confirmed (Pending Reveal @ `2026-12-25 04:01:03 UTC`)** — `commit_timelocked_mechanism_weights` at Block **`8,735,244`** (`0x4ee4f7911a9cb5250924bfe9e77ce5a91b3c47baf7f769fd588fb19d38c935f3`), Extrinsic **`8735244-0006`** (`0xece9b2d7fc06a3d4e8f39d45aa7460846c1e69c7f5146e6e696a5bad4e926a0d`), `uids=[0, 1]`, `weights=[0.5069, 0.4931]`, [Taostats Explorer](https://testnet.taostats.io/extrinsic/8735244-0006) *(auto-reveals after `commit_reveal_period` at `04:01:03 UTC`; verify applied weights via `subtensor.read("weights", netuid=776)` after reveal).*
-- **Live HTTP Commit-Reveal Round (`sn776_blk8735410`):** Auto-discovered **UID 1** & **UID 2** directly from live NetUID `776` metagraph `ServeAxon` endpoints (`105.127.13.128:8091` & `:8092`) and completed real HTTP `/v1/commit` + `/v1/reveal` with `sr25519` verification (`baseline=$24,485.99`, `weights={1: 0.4993, 2: 0.5007}`).
+- **On-Chain `SetWeights` Commit-Reveal (`sn776_blk8735240`):** **Revealed & Applied On-Chain** — `commit_timelocked_mechanism_weights` at Block **`8,735,244`** (`0x4ee4f7911a9cb5250924bfe9e77ce5a91b3c47baf7f769fd588fb19d38c935f3`), Extrinsic **`8735244-0006`** (`0xece9b2d7fc06a3d4e8f39d45aa7460846c1e69c7f5146e6e696a5bad4e926a0d`), `uids=[0, 1]`, `weights=[0.5069, 0.4931]`, [Taostats Explorer](https://testnet.taostats.io/extrinsic/8735244-0006). Auto-revealed after `commit_reveal_period` at `2026-12-25 04:01:03 UTC`; verified via `subtensor.read("weights", netuid=776)` at Block **`8,735,590`**: applied weights `{0: 0.5068523875079274, 1: 0.49314761249207256}` and `timelocked_weight_commits = 0`.
+- **Recorded HTTP Commit-Reveal Round (`sn776_blk8735410`):** Auto-discovered **UID 1** & **UID 2** directly from live NetUID `776` metagraph `ServeAxon` announcements (`105.127.13.128:8091` & `:8092`) and completed real HTTP `/v1/commit` + `/v1/reveal` with `sr25519` verification (`03:26:37 UTC`; `baseline=$24,485.99`, `weights={1: 0.4993, 2: 0.5007}`, `dry_run` weight submission). ServeAxon announcement block hashes and metagraph hotkey/coldkey/axon fields were re-verified on-chain; external `/health` checks from the audit host timed out, so this is a recorded proof artifact rather than a claim of continuous public reachability.
 - **Proof Artifacts (Public On-Chain Receipts Only):** [`data/testnet_deployment.json`](data/testnet_deployment.json), [`data/testnet_live_proof.json`](data/testnet_live_proof.json), & [`data/testnet_live_http_proof.json`](data/testnet_live_http_proof.json)
 
 | UID / Role | On-Chain Coldkey SS58 | Hotkey SS58 | Axon / On-Chain Receipts |

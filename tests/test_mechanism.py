@@ -1,5 +1,9 @@
 """Unit tests for ClearNet's incentive mechanism, commit-reveal, Sybil penalty, and EMA slash."""
 
+from __future__ import annotations
+
+import pytest
+
 from clearnet.engine.generator import generate_batch
 from clearnet.scoring.canonical import canonicalize_plan, compute_commitment
 from clearnet.scoring.mechanism import IncentiveMechanism, MinerSubmission
@@ -64,7 +68,7 @@ def test_tampered_reveal_slashed():
 
 
 def test_sybil_cluster_superlinear_penalty():
-    """Copying an identical plan across k=3 UIDs yields strictly LESS total score than 1 unique miner."""
+    """Copying an identical plan across k=3 UIDs cannot amplify total score above 1 solo miner."""
     problem = generate_batch("mech_3", seed=303)
     mech = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve, sybil_exponent=1.5)
     plan = CowRingHybridSolver().solve(problem)
@@ -84,8 +88,9 @@ def test_sybil_cluster_superlinear_penalty():
     total_sybil_raw = sum(d.raw_score for d in res_sybil.details)
 
     assert all(d.cluster_size == 3 for d in res_sybil.details)
-    # 3 * (1 / 3^1.5) = 1 / sqrt(3) ≈ 0.577 < 1.0
-    assert total_sybil_raw < solo_raw * 0.6
+    # Winner-take-all cluster cap: total equals one max member (never > solo_raw), copies get 0.
+    assert total_sybil_raw == pytest.approx(solo_raw, rel=1e-12)
+    assert sum(1 for d in res_sybil.details if d.raw_score > 0) == 1
 
 
 def test_ema_slash_decays_previously_honest_cheater():

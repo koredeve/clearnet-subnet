@@ -74,9 +74,11 @@ class IncentiveMechanism:
       BaselineGreedySolver (single-hop sequential greedy) to earn positive score.
     - Commit-reveal enforcement: missing commit, tampered reveal, invalid signature,
       or timeout triggers immediate slash (0 round score + multiplicative EMA decay).
-    - Super-linear Sybil copy penalty: cloning a plan across k UIDs divides each
-      copy's score by k**sybil_exponent (default 1.5), making Sybil splitting strictly
-      emission-negative compared to operating 1 honest miner.
+    - Winner-take-all Sybil clustering cap: near-duplicate plans are merged into one
+      cluster and only the best deterministic representative earns the cluster's score
+      (equal to that representative's own score). Additional copies receive zero, so
+      splitting a plan across k UIDs can never amplify its total weight and can never
+      dilute an honest representative (the cluster total is capped at max member score).
     - Latency taper: full multiplier up to target_latency_ms, linear taper to 0.5 at commit_sla_ms.
     - Rolling EMA with multiplicative slash: rewards sustained surplus and rapidly zeroes cheaters.
     """
@@ -272,8 +274,15 @@ class IncentiveMechanism:
                 )
             )
 
-        # Pass 2: Connected-component Sybil clustering (pool-agnostic, hop-agnostic fill surplus,
-        # strict leader exemption, winner-quality convexity, and per-coldkey hard cap)
+        # Pass 2: Connected-component Sybil clustering (pool/fill-agnostic AMM fingerprint,
+        # near-identical total economics, flow L1, hop-agnostic fill surplus, and per-coldkey cap).
+        #
+        # Anti-Sybil allocation is winner-take-all per cluster with the cluster total capped
+        # at the best member's own base score: one deterministic representative (best base
+        # score, then lowest UID) receives its full base score, while every other member
+        # receives zero. Copies therefore cannot amplify total weight, cannot dilute the
+        # honest representative via a shared cluster penalty, and cannot outvote the original
+        # through normalization.
         parent = {idx: idx for idx in valid_indices}
 
         def find(x: int) -> int:
@@ -296,14 +305,26 @@ class IncentiveMechanism:
                 idx_b = valid_indices[pos_j]
                 fp_b = details[idx_b].cluster_fingerprint
                 cow_b = details[idx_b].cow_volume_usdc
+                amm_a = details[idx_a].amm_volume_usdc
+                amm_b = details[idx_b].amm_volume_usdc
                 hi_cow = max(cow_a, cow_b)
                 same_cow_regime = (hi_cow == 0.0) or (abs(cow_a - cow_b) / hi_cow <= 0.10)
+                excess_a = details[idx_a].excess_surplus_usdc
+                excess_b = details[idx_b].excess_surplus_usdc
+                # Economically indistinguishable totals: redistribution of fills/CoW transfers
+                # leaves net excess, AMM volume, and CoW volume unchanged (or within gas dust).
+                same_total_outcome = (
+                    abs(excess_a - excess_b) <= 0.005 * max(excess_a, excess_b, 1e-9)
+                    and (hi_cow == 0.0 or abs(cow_a - cow_b) <= 0.01 * hi_cow)
+                    and abs(amm_a - amm_b) <= 0.01 * max(amm_a, amm_b, 1e-9)
+                )
                 hop_agnostic_match = same_cow_regime and (
                     outcome_l1_distance(fill_vecs[idx_a], fill_vecs[idx_b]) <= 0.05
                     or intent_fill_overlap(plans_by_idx[idx_a], plans_by_idx[idx_b], tol=0.001) >= 0.75
                 )
                 if (
                     fp_a == fp_b
+                    or same_total_outcome
                     or outcome_l1_distance(vec_a, outcome_vecs[idx_b]) <= 0.025
                     or hop_agnostic_match
                 ):
@@ -313,37 +334,39 @@ class IncentiveMechanism:
         for idx in valid_indices:
             clusters[find(idx)].append(idx)
 
-        effective_cluster_size: dict[int, int] = {}
-        for members in clusters.values():
-            k = len(members)
-            for idx in members:
-                effective_cluster_size[idx] = k
-            if k >= 2:
-                ranked = sorted(members, key=lambda i: details[i].excess_surplus_usdc, reverse=True)
-                best_m = details[ranked[0]].excess_surplus_usdc
-                second_m = details[ranked[1]].excess_surplus_usdc
-                if best_m >= second_m * 1.005:
-                    effective_cluster_size[ranked[0]] = 1
-
         best_excess = max((details[idx].excess_surplus_usdc for idx in valid_indices), default=0.0)
         total_it = max(1, len(problem.intents))
 
+        base_scores: dict[int, float] = {}
         for idx in valid_indices:
             d = details[idx]
-            k_eff = max(1, effective_cluster_size[idx])
-            penalty = 1.0 / (k_eff**self.sybil_exponent)
             completeness = min(1.0, d.filled_intents / total_it)
             quality_mult = (d.excess_surplus_usdc / best_excess) ** 6 if best_excess > 0 else 1.0
-            d.cluster_size = k_eff
-            d.sybil_penalty = penalty
             d.quality_multiplier = quality_mult
-            d.raw_score = (
+            base_scores[idx] = (
                 d.excess_surplus_usdc
                 * d.latency_multiplier
-                * penalty
                 * (completeness**2)
                 * quality_mult
             )
+
+        for members in clusters.values():
+            k = len(members)
+            # Cluster total score is capped at the best member's own base score (factor 1.0).
+            # `sybil_exponent` is retained for API compatibility; the winner-take-all cap is
+            # strictly stronger than any per-member 1/k^p penalty because copies add zero weight.
+            rep = max(
+                members,
+                key=lambda i: (base_scores[i], -details[i].uid),
+            )
+            for idx in members:
+                d = details[idx]
+                d.cluster_size = k
+                d.sybil_penalty = 1.0 if idx == rep else 0.0
+                d.raw_score = 0.0
+                if idx != rep:
+                    d.reason = "sybil_cluster_non_representative"
+            details[rep].raw_score = base_scores[rep]
 
         # Per-coldkey hard cap: at most one scoring UID per coldkey (highest raw_score wins)
         by_coldkey: dict[str, list[int]] = defaultdict(list)

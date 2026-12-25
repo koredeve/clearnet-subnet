@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import secrets
 import time
+from collections import OrderedDict
 from typing import Callable
 
 from fastapi import FastAPI, HTTPException
@@ -70,7 +71,8 @@ def create_miner_app(
 ) -> FastAPI:
     """Create a FastAPI miner app backed by any BaseSolver and sr25519 signer callable."""
     app = FastAPI(title=f"ClearNet Miner ({solver.name})", version="0.1.0")
-    round_cache: dict[tuple[str, str], tuple[ExecutionPlan, str, CommitResponse]] = {}
+    round_cache: OrderedDict[tuple[str, str], tuple[ExecutionPlan, str, CommitResponse]] = OrderedDict()
+    max_cache_entries = 512
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -81,14 +83,8 @@ def create_miner_app(
         p_hash = problem_hash(problem)
         cache_key = (problem.round_id, p_hash)
         if cache_key in round_cache:
+            round_cache.move_to_end(cache_key)
             return round_cache[cache_key][2]
-
-        existing_for_round = sum(1 for r_id, _ in round_cache if r_id == problem.round_id)
-        if existing_for_round >= 4:
-            raise HTTPException(
-                status_code=429,
-                detail=f"too many distinct problem_hashes cached for round {problem.round_id}",
-            )
 
         t0 = time.perf_counter()
         plan = solver.solve(problem)
@@ -108,10 +104,11 @@ def create_miner_app(
             solve_ms=round(solve_ms, 3),
         )
 
-        # Bound memory in long-running miners
-        if len(round_cache) >= 256:
-            oldest = next(iter(round_cache))
-            round_cache.pop(oldest, None)
+        # Bound memory in long-running miners by evicting the least-recently-used cached entry.
+        # Never reject a new canonical problem merely because unrelated problems were
+        # posted for the same round_id (prevents predictable-round cache-fill DoS).
+        if len(round_cache) >= max_cache_entries:
+            round_cache.popitem(last=False)
         round_cache[cache_key] = (plan, salt, resp)
 
         return resp
@@ -120,7 +117,7 @@ def create_miner_app(
     async def reveal(req: RevealRequest) -> RevealResponse:
         if req.problem_hash is not None:
             cache_key = (req.round_id, req.problem_hash)
-            cached = round_cache.pop(cache_key, None)
+            cached = round_cache.get(cache_key)
             target_hash = req.problem_hash
         else:
             matches = [k for k in round_cache if k[0] == req.round_id]
@@ -130,11 +127,12 @@ def create_miner_app(
                     detail=f"multiple problem_hashes cached for round {req.round_id}; supply problem_hash",
                 )
             cache_key = matches[0] if matches else ("", "")
-            cached = round_cache.pop(cache_key, None)
+            cached = round_cache.get(cache_key)
             target_hash = cache_key[1]
 
         if cached is None:
             raise HTTPException(status_code=404, detail=f"no commit found for round {req.round_id}")
+        round_cache.move_to_end(cache_key)
         plan, salt, _resp = cached
 
         # Adversarial attack hook: TamperedRevealSolver mutates its plan AFTER committing!

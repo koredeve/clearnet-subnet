@@ -83,7 +83,7 @@ async def test_e2e_15_round_redteam_tournament():
 
 @pytest.mark.asyncio
 async def test_e2e_sybil_total_weight_strictly_lower_than_unique():
-    """Compare unique MultiPoolSplitSolver vs 3 Sybil copies of Baseline+Split against Cow."""
+    """Compare unique MultiPoolSplitSolver vs 3 Sybil copies against Cow: copies never amplify share."""
     cow = CowRingHybridSolver()
     split = MultiPoolSplitSolver()
 
@@ -107,6 +107,8 @@ async def test_e2e_sybil_total_weight_strictly_lower_than_unique():
     r_sybil = await v_sybil.run_tournament(num_rounds=8, base_seed=9900)
     sybil_total_share = sum(r_sybil[-1].scoring.weights[u] for u in (2, 3, 4))
 
-    assert sybil_total_share < solo_split_share, (
-        f"Sybil splitting should lose share: {sybil_total_share:.4f} vs {solo_split_share:.4f}"
+    # Winner-take-all cluster cap: coalition share equals one solo split miner, never exceeds it.
+    assert abs(sybil_total_share - solo_split_share) < 1e-9, (
+        f"Sybil splitting must not amplify share: {sybil_total_share:.4f} vs {solo_split_share:.4f}"
     )
+    assert sum(1 for u in (2, 3, 4) if r_sybil[-1].scoring.weights[u] > 0.0) == 1

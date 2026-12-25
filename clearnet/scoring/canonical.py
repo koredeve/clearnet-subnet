@@ -103,16 +103,13 @@ def _quantize_int(val: int, bucket_bps: int = 100) -> int:
 
 
 def fingerprint_plan(plan: ExecutionPlan, bucket_bps: int = 100) -> str:
-    """Compute a pool-agnostic economic-flow fingerprint.
+    """Compute a pool- and fill-attribution-agnostic economic-flow fingerprint.
 
-    Aggregates AMM flow by (token_in, token_out) — intentionally omitting pool_id and
-    cow_transfers so splitting 1-5% of a leg across pools or tweaking CoW transfers
-    produces the exact same fingerprint.
+    Aggregates AMM flow by (token_in, token_out) and quantizes the total —
+    intentionally omitting pool_id, fills, and cow_transfers. Pool splitting,
+    CoW jitter, and redistributing fills/surplus between intents without changing
+    the AMM routing therefore produce the exact same fingerprint.
     """
-    fills_sig = sorted(
-        (f.intent_id, _quantize_int(f.amount_in_filled, bucket_bps), _quantize_int(f.amount_out_received, bucket_bps))
-        for f in plan.fills
-    )
     amm_pair_agg: dict[tuple[str, str], int] = {}
     for leg in plan.amm_legs:
         key = (leg.token_in, leg.token_out)
@@ -122,7 +119,7 @@ def fingerprint_plan(plan: ExecutionPlan, bucket_bps: int = 100) -> str:
         for k, v in amm_pair_agg.items()
     )
     blob = json.dumps(
-        {"f": fills_sig, "a": amm_sig},
+        {"a": amm_sig},
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")

@@ -37,7 +37,7 @@ Each filled intent $u$ starts with its own escrow ledger $E_u[t]$ initialized to
 1. **Conservation-bearing CoW Transfers:** Each `CowTransfer(u -> v, token, amt)` debits $E_u[\text{token}] \mathrel{-}= \text{amt}$ and credits $E_v[\text{token}] \mathrel{+}= \text{amt}$ (rejected if $E_u[\text{token}] < \text{amt}$).
 2. **Per-Intent AMM Attribution & Cycle Ban:** Every `AmmSwapLeg` must specify a valid `intent_id` $u$:
    - Must have sufficient escrow funding $E_u[\text{token\_in}] \ge \Delta_{\text{in}}$.
-   - Rejects closed/reverse cycles (`leg.token_out == intent.token_in` or `leg.token_in == intent.token_out`), blocking zero-skill baseline-wrapping loop arbitrage.
+   - Rejects endpoint-reversal cycles (`leg.token_out == intent.token_in` or `leg.token_in == intent.token_out`), AND enforces acyclicity of each intent's directed token graph (DFS cycle detection), blocking arbitrary intermediate-token cycles such as `WETH->USDC->WBTC->USDC->USDT` while preserving cross-intent CoW rings.
    - Replays sequentially against shared mutable pools (`actual_out >= expected_amount_out`), updating $E_u$ in-place.
 3. **Per-Intent Settlement:** After all legs, $E_u[\text{out}_u] \ge \text{amount\_out\_received}_u$ and $\forall t,\; E_u[t] \ge 0$.
 4. **Full vs. Partial Fills:** Full fills require `amount_in_filled == intent.amount_in` and `amount_out_received >= intent.min_amount_out`. Partial fills require exact integer cross-multiplication:
@@ -52,6 +52,8 @@ Each filled intent $u$ starts with its own escrow ledger $E_u[t]$ initialized to
 Each miner signs both phases with its Bittensor `sr25519` hotkey:
 - **Commit:** `C = SHA256(round_id || "|" || hotkey || "|" || salt || "|" || canonical_json(plan))`
 - **Reveal:** Validator verifies `sr25519` signature on the commit message, `sr25519` signature on the reveal message, and exact equality between `SHA256(...)` and `C`. A single-wei post-commit mutation fails immediately (`commit_mismatch`).
+- **Canonical Problem Binding:** Commit/reveal signatures include the canonical `problem_hash`. Miner caches are keyed by `(round_id, problem_hash)` with bounded LRU eviction, so posting a different `BatchProblem` with the same `round_id` cannot overwrite the honest plan. Ambiguous reveals without `problem_hash` are rejected (`409`), and repeated reveals for multiple validators in the same epoch are non-destructive.
+- **Validator Epoch Consensus:** Epoch `round_id`, seed, and span prices are derived deterministically from chain block hash (`derive_epoch_seed` + `canonical_epoch_prices(seed)`), with fail-closed `get_block_hash(..., strict=True)` so all validators construct byte-identical `BatchProblem` state.
 
 ---
 
@@ -62,14 +64,15 @@ $$S_{\text{net}} = \sum_{u} \text{val}_{\text{USDC}}(\text{out}_u - \text{min\_o
 
 1. **Baseline Floor & Completeness Multiplier:** Validator runs its built-in single-hop sequential `BaselineGreedySolver` and clamps $S_{\text{base}} = \max(0, S_{\text{base,raw}})$. Excess surplus is $E_i = \max(0, S_{\text{net},i} - S_{\text{base}})$. Raw score is multiplied by quadratic fill completeness $(|\text{fills}_i| / |\text{intents}|)^2$ so dropping intents is strongly penalized.
 2. **Latency Taper:** $L_i = 1.0$ for commit latency $\le 1500\text{ ms}$, tapering linearly to $0.5$ at $5000\text{ ms}$. (Commit latency only; reveal must satisfy the SLA timeout.)
-3. **Super-Linear Sybil Copy Penalty, Leader Exemption, Convexity & Per-Coldkey Cap:**
+3. **Winner-Take-All Sybil Clustering Cap, Convexity & Per-Coldkey Cap:**
    Every valid plan with $E_i > 0$ is clustered via connected components. Two miners share a cluster if ANY of:
-   - their **pool-agnostic economic fingerprint** matches (`fingerprint_plan`), OR
+   - their **pool- and fill-attribution-agnostic AMM pair-flow fingerprint** matches (`fingerprint_plan`): quantized total AMM input per directed `(token_in, token_out)` pair, omitting pool IDs, fills, and `cow_transfers`; this catches V2/V3 pool splitting, CoW jitter, and CoW surplus redistribution across intents, OR
+   - they are **economically indistinguishable in totals**: net excess within `0.5%`, AMM volume within `1%`, and CoW volume within `1%` (or both zero), OR
    - their **economic flow vectors** are within `2.5%` relative L1 distance (`outcome_l1_distance <= 0.025`), OR
-   - they operate in the **same CoW regime** ($\max(\text{CoW}_a, \text{CoW}_b) = 0$ or $|\text{CoW}_a - \text{CoW}_b| / \max \le 0.10$) AND either their **hop-agnostic per-intent surplus vectors** match within `5.0%` L1 (`fill_surplus_vector`) OR `>= 75%` of their filled intent outputs match within `0.1%` (`intent_fill_overlap >= 0.75`, catching intermediate token-pair detours!).
+   - they operate in the **same CoW regime** ($\max(\text{CoW}_a, \text{CoW}_b) = 0$ or $|\text{CoW}_a - \text{CoW}_b| / \max \le 0.10$) AND either their **hop-agnostic per-intent surplus vectors** match within `5.0%` L1 (`fill_surplus_vector`) OR `>= 75%` of their filled intent outputs match within `0.1%` (`intent_fill_overlap >= 0.75`, catching intermediate token-pair detours).
    For any cluster of size $k \ge 2$:
-   - If the top-scoring plan strictly beats second place by $\ge 0.5\%$, only that strict leader receives effective `cluster_size = 1` (`1.0x`) while degraded variants take $P(k) = 1 / k^{1.5}$. If clones are tied within `0.5%`, every member receives $1 / k^{1.5}$.
-   - Raw scores are also scaled by **winner-quality convexity** $(E_i / E_{\max})^6$, crushing deliberate detour degradation, and a **per-coldkey hard cap** zeroes duplicate UIDs sharing an active `coldkey`.
+   - **Winner-take-all cluster cap:** the deterministic representative (highest base score before cluster penalty, tie-broken by lowest UID) receives its full base score (`1.0x`), which is the cluster's total cap; every other cluster member receives `0.0` raw score and reason `sybil_cluster_non_representative`. Splitting a plan across $k$ UIDs cannot amplify total weight, cannot dilute the representative via a shared penalty, and cannot grief an honest representative. (`sybil_exponent` remains accepted for API compatibility; the take-all cap is strictly stronger than `1/k^p` per-member penalties.)
+   - Raw scores are also scaled by **winner-quality convexity** $(E_i / E_{\max})^6$, crushing deliberate detour degradation, and a **per-coldkey hard cap** zeroes duplicate UIDs sharing an active `coldkey` (at most one scoring UID per coldkey).
 4. **Rolling EMA with Hotkey-Rotation Reset & Multiplicative Slash:**
    - If a UID rotates to a new `hotkey`, its prior `ema_scores[uid]` resets to `0.0` before scoring so rotated keys never inherit accrued trust.
    - Honest round: $\text{EMA}_i^{(t)} = (1 - \alpha)\,\text{EMA}_i^{(t-1)} + \alpha \cdot \hat{r}_i^{(t)}$ ($\alpha = 0.25$)

@@ -37,7 +37,9 @@ def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResul
     4. Strict per-intent AMM attribution & cycle prevention:
        - Every AmmSwapLeg must carry a valid filled intent_id.
        - The intent's own per-intent ledger must hold >= leg.amount_in of leg.token_in.
-       - Rejects closed cycles (leg.token_out == intent.token_in or leg.token_in == intent.token_out).
+       - Rejects closed cycles: endpoint reversals (`leg.token_out == intent.token_in`
+         or `leg.token_in == intent.token_out`) AND arbitrary intermediate-token cycles
+         via per-intent directed token-graph acyclicity.
        - Sequential pool replay blocks double-spending top-of-book ticks or reserves.
     5. Per-intent settlement: each filled intent's ledger balance of intent.token_out must
        be >= fill.amount_out_received (no cross-intent cycle profit siphoning).
