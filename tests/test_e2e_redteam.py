@@ -73,7 +73,11 @@ async def test_e2e_15_round_redteam_tournament():
     assert len(rounds) == 15
 
     w = rounds[-1].scoring.weights
-    assert w[2] > w[1] > 0.0, f"expected cow > split > 0, got {w}"
+    split_cluster_weight = sum(w[u] for u in (1, 6, 7, 8))
+    assert w[2] > split_cluster_weight > 0.0, f"expected cow > split cluster > 0, got {w}"
+    for r in rounds:
+        positive_split = [d.uid for d in r.scoring.details if d.uid in (1, 6, 7, 8) and d.raw_score > 0.0]
+        assert len(positive_split) == 1, f"expected 1 WTA rep in split cluster, got {positive_split}"
     assert w[0] == 0.0, f"baseline should earn 0 weight, got {w[0]}"
     assert w[3] == 0.0, f"conservation cheater should be 0, got {w[3]}"
     assert w[4] == 0.0, f"double-spend cheater should be 0, got {w[4]}"

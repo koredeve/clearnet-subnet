@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict, deque
+import hmac
 import json
+import os
 from pathlib import Path
 import time
 from typing import Any
@@ -21,6 +23,7 @@ from clearnet.engine.verifier import USDC_MICRO, raw_to_usdc_micro, verify_plan
 from clearnet.network.miner_server import create_miner_app, install_safe_validation_handler
 from clearnet.network.validator_node import MinerEndpoint, ValidatorEngine
 from clearnet.scoring.mechanism import IncentiveMechanism
+from clearnet.settlement import NonceReplayGuard, SettlementBundle, encode_settle_batch_calldata
 from clearnet.solvers.attacks import (
     ConservationCheaterSolver,
     DoubleSpendPoolSolver,
@@ -66,6 +69,13 @@ class SolveResponse(BaseModel):
     verification: VerificationResult
     baseline_net_surplus_usdc: float
     excess_surplus_usdc: float
+    settlement_bundle: SettlementBundle | None = None
+
+
+class SettlementEncodeRequest(BaseModel):
+    problem: BatchProblem
+    plan: ExecutionPlan
+    adapter_addresses: dict[str, str] | None = None
 
 
 def _read_jsonl(path: Path, limit: int = 50) -> list[dict[str, Any]]:
@@ -188,6 +198,8 @@ def _make_demo_endpoint(uid: int, name: str, solver: Any) -> MinerEndpoint:
 def create_gateway_app(
     telemetry_path: Path | str = "data/rounds.jsonl",
     deployment_path: Path | str | None = None,
+    api_key: str | None = None,
+    nonce_guard: NonceReplayGuard | None = None,
 ) -> FastAPI:
     app = FastAPI(title="ClearNet Consumer Gateway", version="0.2.0")
     install_safe_validation_handler(app)
@@ -206,6 +218,8 @@ def create_gateway_app(
 
     t_path = Path(telemetry_path)
     d_path = Path(deployment_path) if deployment_path is not None else t_path.parent / "testnet_deployment.json"
+    configured_api_key = api_key if api_key is not None else (os.environ.get("CLEARNET_GATEWAY_API_KEY") or None)
+    replay_guard = nonce_guard or NonceReplayGuard()
 
     flagship = CowRingHybridSolver(n_chunks=12)
     baseline = BaselineGreedySolver()
@@ -268,6 +282,13 @@ def create_gateway_app(
 
     rate_windows: dict[str, deque[float]] = defaultdict(deque)
 
+    def _enforce_api_key(request: Request) -> None:
+        if not configured_api_key:
+            return
+        supplied = request.headers.get("X-API-Key") or ""
+        if not supplied or not hmac.compare_digest(supplied, configured_api_key):
+            raise HTTPException(status_code=401, detail="invalid or missing X-API-Key")
+
     def _enforce_rate_limit(request: Request, limit_per_min: int = 60) -> None:
         now = time.monotonic()
         client_ip = request.client.host if request.client else "unknown"
@@ -284,7 +305,11 @@ def create_gateway_app(
 
     @app.post("/v1/solve", response_model=SolveResponse)
     async def solve(problem: BatchProblem, request: Request) -> SolveResponse:
+        _enforce_api_key(request)
         _enforce_rate_limit(request, limit_per_min=60)
+        ok_nonce, nonce_err = replay_guard.check_batch(problem)
+        if not ok_nonce:
+            raise HTTPException(status_code=409, detail=nonce_err)
         try:
             plan = await asyncio.to_thread(flagship.solve, problem)
             base_plan = await asyncio.to_thread(baseline.solve, problem)
@@ -292,17 +317,44 @@ def create_gateway_app(
             base_ver = verify_plan(problem, base_plan)
         except (ValueError, KeyError) as exc:
             raise HTTPException(status_code=422, detail=f"invalid problem inputs: {exc}") from exc
+        if problem.require_intent_signatures and not ver.valid:
+            raise HTTPException(status_code=422, detail=ver.reason)
         base_usdc = (base_ver.net_surplus_usdc / USDC_MICRO) if base_ver.valid else 0.0
         cur_usdc = (ver.net_surplus_usdc / USDC_MICRO) if ver.valid else 0.0
+
+        bundle: SettlementBundle | None = None
+        if ver.valid and problem.require_intent_signatures:
+            bundle = encode_settle_batch_calldata(problem, plan)
+        if ver.valid:
+            replay_guard.mark_consumed(problem, {f.intent_id for f in plan.fills})
+
         return SolveResponse(
             plan=plan,
             verification=ver,
             baseline_net_surplus_usdc=round(base_usdc, 4),
             excess_surplus_usdc=round(max(0.0, cur_usdc - base_usdc), 4),
+            settlement_bundle=bundle,
         )
+
+    @app.post("/v1/settlement/encode", response_model=SettlementBundle)
+    async def encode_settlement(req: SettlementEncodeRequest, request: Request) -> SettlementBundle:
+        _enforce_api_key(request)
+        _enforce_rate_limit(request, limit_per_min=60)
+        ver = verify_plan(req.problem, req.plan)
+        if not ver.valid:
+            raise HTTPException(status_code=422, detail=f"invalid execution plan: {ver.reason}")
+        try:
+            return encode_settle_batch_calldata(
+                req.problem,
+                req.plan,
+                adapter_addresses=req.adapter_addresses,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.post("/v1/demo-round")
     async def demo_round(request: Request) -> dict[str, Any]:
+        _enforce_api_key(request)
         _enforce_rate_limit(request, limit_per_min=60)
         validator = _get_validator()
         state["round_counter"] += 1

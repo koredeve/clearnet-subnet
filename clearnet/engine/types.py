@@ -81,6 +81,10 @@ class SwapIntent(BaseModel):
     amount_in: int = Field(gt=0)
     min_amount_out: int = Field(ge=0)
     allow_partial: bool = False
+    signer: str | None = None
+    nonce: int | None = Field(default=None, ge=0)
+    deadline: int | None = Field(default=None, ge=0)
+    signature: str | None = None
 
 
 class BatchProblem(BaseModel):
@@ -101,6 +105,11 @@ class BatchProblem(BaseModel):
     v3_pools: list[UniswapV3Pool] = Field(default_factory=list)
     curve_pools: list[CurveStablePool] = Field(default_factory=list)
     intents: list[SwapIntent] = Field(min_length=1)
+    require_intent_signatures: bool = False
+    chain_id: int = Field(default=1, gt=0)
+    verifying_contract: str = "0x000000000000000000000000000000000000c1eA"
+    timestamp: int | None = Field(default=None, ge=0)
+    token_addresses: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_problem_references(self) -> "BatchProblem":
@@ -110,10 +119,16 @@ class BatchProblem(BaseModel):
             if g_v < 0:
                 raise ValueError(f"gas_price_usdc[{g_k}] must be non-negative")
         seen_intents: set[str] = set()
+        seen_signer_nonces: set[tuple[str, int]] = set()
         for idx, it in enumerate(self.intents):
             if it.intent_id in seen_intents:
                 raise ValueError(f"duplicate intent_id {it.intent_id!r}")
             seen_intents.add(it.intent_id)
+            if it.signer and it.nonce is not None:
+                sn_key = (it.signer.lower(), int(it.nonce))
+                if sn_key in seen_signer_nonces:
+                    raise ValueError(f"duplicate signer nonce ({it.signer}, {it.nonce})")
+                seen_signer_nonces.add(sn_key)
             if it.token_in not in self.tokens:
                 raise ValueError(f"intents[{idx}].token_in {it.token_in!r} not in problem.tokens")
             if it.token_out not in self.tokens:

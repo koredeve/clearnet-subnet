@@ -17,3 +17,5 @@ wallets/
 *.seed
 *mnemonic*
 .DS_Store
+contracts/out/
+contracts/cache/

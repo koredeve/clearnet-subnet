@@ -13,7 +13,7 @@ On-chain DEX routing is trapped between two bad options: permissioned solver car
 **ClearNet** turns optimal batch-auction clearing into an open Bittensor market:
 - **Miners (Solvers)** compete each round to find the highest net-surplus execution plan across **Uniswap V2**, **multi-tick Uniswap V3**, **Curve StableSwap**, and **peer-to-peer CoW rings** (direct opposing pairs + 3-way directed cycles).
 - **Validators** enforce **sr25519 commit-reveal**, replay every swap leg sequentially against deep-copied pools (blocking double-spending), verify **exact per-token conservation** (`balance[t] >= 0`), bound Sybil clones via **broad equivalence clustering + winner-take-all routing cap** (best representative per AMM route; distinct top routings share the cap via `1 / g^1.5`), and write **Bittensor v11 `SetWeights`** scores on-chain.
-- **Consumers (Wallets / Aggregators)** hit `POST /v1/solve` on the gateway to receive verified, surplus-maximizing clearing plans.
+- **Consumers (Wallets / Aggregators)** submit intents (optionally **EIP-712 signed** with `signer`, `nonce`, `deadline`, and `signature`) to `POST /v1/solve` (with stateful `NonceReplayGuard` + optional `X-API-Key` auth) to receive verified, surplus-maximizing clearing plans and ABI-encoded calldata for [`ClearNetSettlement.sol`](contracts/src/ClearNetSettlement.sol) (`POST /v1/settlement/encode`).
 
 ---
 
@@ -35,8 +35,8 @@ flowchart LR
 
 ---
 
-## Verified 20-Round Tournament Benchmark (Hardened — 64/64 Tests Passing)
-Run locally via `.venv/bin/python scripts/run_benchmark.py` (live CoinGecko spot prices: `WETH=$1,563.23`, `WBTC=$49,290.00`, `wstETH=$1,957.41`; avg baseline net surplus: **`$20,362.82`**; **`64/64` `pytest` tests passing**):
+## Verified 20-Round Tournament Benchmark (Hardened — 69 Pytest + 7 Foundry Tests Passing)
+Run locally via `.venv/bin/python scripts/run_benchmark.py` (live CoinGecko spot prices: `WETH=$1,563.23`, `WBTC=$49,290.00`, `wstETH=$1,957.41`; avg baseline net surplus: **`$20,362.82`**; **`69/69` `pytest` tests + `7/7` `forge test` EVM settlement tests passing**):
 
 | UID | Solver | Valid / Slashed | Avg Excess Surplus | Avg CoW Vol | Avg Latency | Final Weight |
 |---:|---|:---:|---:|---:|---:|---:|
@@ -53,7 +53,9 @@ Run locally via `.venv/bin/python scripts/run_benchmark.py` (live CoinGecko spot
 - Subtensor `u16` weights: `uids=[1, 2, 6, 7]`, `weights=[23194, 34245, 1320, 6776]` (sum = `65,535`, normalized = `1.000000`).
 - UIDs `1, 6, 7, 8` were clustered (`k=4`). Broad connected-component clustering catches exact copies, CoW-surplus redistribution, detours, and hyperparameter variants. Within a cluster, members sharing the same pool-agnostic AMM routing flow form one routing group: only its best representative can score (`sybil_penalty=1.0`), while duplicates/redistributions/inferior variants receive `0.0` (`sybil_cluster_inferior_clone`). Distinct top-quality routing groups within `1%` of the best cluster economics share the cap via `1 / g^1.5`; aggregate cluster weight therefore never exceeds one best member. In rounds 1 and 20, UID `1` was the routing representative and all three copies scored `0.0`; across 20 rounds copies occasionally won the earliest-commit representative slot, so the final EMA split cluster total is `0.3539 + 0.0201 + 0.1034 = 0.4775` (same cap as one solo split solver, not amplified; per-round non-representatives are always zero). A faster identical-plan submitter is treated as the routing representative because it is indistinguishable from an independent solver; later copies receive zero.
 - Per-intent escrow attribution + DFS directed-graph acyclicity blocks both endpoint reversals (`12/12` seeds) and intermediate-token cycles (`WETH->USDC->WBTC->USDC->USDT`), while preserving cross-intent CoW rings.
-- Canonical `problem_hash` binding + TTL-protected LRU caching + `asyncio.to_thread` execution + per-IP rate limiting defend `/v1/commit` and `/v1/solve` against cache poisoning, flood eviction, and event-loop blocking. Validator discovery blocks private/loopback/cloud-metadata SSRF IPs and persists EMA state cleanly.
+- Canonical `problem_hash` binding + TTL-protected LRU caching + `asyncio.to_thread` execution + per-IP rate limiting defend `/v1/commit` and `/v1/solve` against cache poisoning, flood eviction, and event-loop blocking. Miners also support `sr25519` **validator request authentication** (`--require-validator-auth` + metagraph permit allowlist) with an isolated `auth_round_cache` partition so distributed unauthenticated floods cannot evict or `429` real validators. Validator discovery blocks private/loopback/cloud-metadata SSRF IPs and persists EMA state cleanly.
+- **EIP-712 Signed Intents & Atomic EVM Settlement (`contracts/src/ClearNetSettlement.sol`):** Supports typed-data ECDSA signatures (`clearnet/settlement/eip712.py`), deadline/nonce validation inside `verify_plan`, stateful `NonceReplayGuard`, ABI calldata encoding (`clearnet/settlement/evm_adapter.py` + `POST /v1/settlement/encode`), and 7 Foundry tests verifying CoW + AMM escrow solvency, replay/expiry/forged-signature/slippage reverts, and cross-language Python↔Solidity EIP-712 digest parity.
+- **Dual-Validator Consensus Verification:** `.venv/bin/python scripts/verify_dual_validator_consensus.py` verifies two independent validators with distinct `sr25519` hotkeys converge bit-for-bit on `problem_hash`, excess surplus, and `u16` weights while non-allowlisted callers receive `403`. Always-on public cloud hosting, live mainnet DEX state/orderflow, and rotating copied Testnet VM keys remain operational deployment items.
 
 ---
 

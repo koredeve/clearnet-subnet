@@ -28,6 +28,13 @@ jobs:
         run: |
           pytest -v -o addopts="-p no:cacheprovider"
 
+      - name: Set up Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+
+      - name: Run Foundry smart contract tests
+        run: |
+          cd contracts && forge test -vvv
+
       - name: Set up Node 20 and build dashboard
         uses: actions/setup-node@v4
         with:

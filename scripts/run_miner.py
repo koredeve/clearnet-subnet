@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import sys
+import time
 
 import httpx
 import uvicorn
@@ -36,6 +37,7 @@ def main() -> None:
     parser.add_argument("--netuid", type=int, default=0, help="Subnet NetUID (required for --serve-axon)")
     parser.add_argument("--serve-axon", action="store_true", help="Publish axon IP:port on Subtensor")
     parser.add_argument("--external-ip", default="", help="Public IPv4 for ServeAxon (auto-detected if omitted)")
+    parser.add_argument("--require-validator-auth", action="store_true", help="Require sr25519 validator request signatures (metagraph-allowlisted when --netuid > 0)")
     parser.add_argument("--ephemeral", action="store_true", help="Use an ephemeral in-memory sr25519 keypair")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8091)
@@ -73,8 +75,29 @@ def main() -> None:
         axon_res = chain.serve_axon(ip=ext_ip, port=args.port)
         print(f"Published Axon on {args.network} NetUID {args.netuid}: {axon_res}")
 
+    allowed_validators_fn = None
+    if args.require_validator_auth and args.netuid > 0:
+        discovery_chain = ChainClient(network=args.network, netuid=args.netuid, dry_run=True)
+        cache_state: dict[str, object] = {"ts": 0.0, "keys": set()}
+
+        def _fetch_validators() -> set[str]:
+            now = time.monotonic()
+            if now - float(cache_state["ts"]) > 60.0 or not cache_state["keys"]:
+                neurons = discovery_chain.get_metagraph_neurons()
+                cache_state["keys"] = {n.hotkey for n in neurons if n.validator_permit and n.hotkey}
+                cache_state["ts"] = now
+            return set(cache_state["keys"])  # type: ignore[arg-type]
+
+        allowed_validators_fn = _fetch_validators
+
     print(f"Starting ClearNet miner [{solver.name}] hotkey={ss58} on http://{args.host}:{args.port}")
-    app = create_miner_app(solver=solver, hotkey_signer=signer, hotkey_ss58=ss58)
+    app = create_miner_app(
+        solver=solver,
+        hotkey_signer=signer,
+        hotkey_ss58=ss58,
+        allowed_validators=allowed_validators_fn,
+        require_validator_auth=args.require_validator_auth,
+    )
     uvicorn.run(app, host=args.host, port=args.port)
 
 

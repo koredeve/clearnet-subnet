@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import time
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 from pydantic import BaseModel
@@ -19,7 +19,11 @@ from clearnet.engine.types import BatchProblem, ExecutionPlan
 from clearnet.scoring.canonical import canonicalize_plan, problem_hash
 from clearnet.scoring.mechanism import IncentiveMechanism, MinerSubmission, RoundScoringResult
 from clearnet.solvers.baseline import BaselineGreedySolver
-from .miner_server import build_commit_sign_bytes, build_reveal_sign_bytes
+from .miner_server import (
+    build_commit_sign_bytes,
+    build_reveal_sign_bytes,
+    build_validator_request_sign_bytes,
+)
 
 
 @dataclass
@@ -54,6 +58,8 @@ class ValidatorEngine:
         commit_timeout_s: float = 5.0,
         reveal_timeout_s: float = 3.0,
         verify_signatures: bool = True,
+        validator_hotkey: str | None = None,
+        validator_signer: Callable[[bytes], str] | None = None,
     ) -> None:
         self.miners = miners
         self.mechanism = mechanism or IncentiveMechanism(
@@ -66,6 +72,20 @@ class ValidatorEngine:
         self.commit_timeout_s = commit_timeout_s
         self.reveal_timeout_s = reveal_timeout_s
         self.verify_signatures = verify_signatures
+        self.validator_hotkey = validator_hotkey
+        self.validator_signer = validator_signer
+
+    def _auth_headers(self, path: str, round_id: str, p_hash: str) -> dict[str, str]:
+        if not self.validator_hotkey or self.validator_signer is None:
+            return {}
+        ts_s = int(time.time())
+        msg = build_validator_request_sign_bytes(path, round_id, p_hash, ts_s)
+        sig = self.validator_signer(msg)
+        return {
+            "X-ClearNet-Validator": self.validator_hotkey,
+            "X-ClearNet-Timestamp": str(ts_s),
+            "X-ClearNet-Signature": sig,
+        }
 
     async def _commit_one(
         self,
@@ -75,13 +95,14 @@ class ValidatorEngine:
     ) -> tuple[MinerEndpoint, dict[str, Any] | None, float, bool]:
         t0 = time.perf_counter()
         payload = problem.model_dump()
+        headers = self._auth_headers("/v1/commit", problem.round_id, p_hash)
         try:
             async with httpx.AsyncClient(
                 base_url=miner.base_url,
                 transport=miner.transport,
                 timeout=self.commit_timeout_s,
             ) as client:
-                resp = await client.post("/v1/commit", json=payload)
+                resp = await client.post("/v1/commit", json=payload, headers=headers)
             latency_ms = (time.perf_counter() - t0) * 1000.0
             if resp.status_code != 200:
                 return miner, None, latency_ms, False
@@ -104,6 +125,7 @@ class ValidatorEngine:
         p_hash: str,
     ) -> tuple[MinerEndpoint, ExecutionPlan | None, str | None, float, bool]:
         t0 = time.perf_counter()
+        headers = self._auth_headers("/v1/reveal", round_id, p_hash)
         try:
             async with httpx.AsyncClient(
                 base_url=miner.base_url,
@@ -113,6 +135,7 @@ class ValidatorEngine:
                 resp = await client.post(
                     "/v1/reveal",
                     json={"round_id": round_id, "problem_hash": p_hash},
+                    headers=headers,
                 )
             latency_ms = (time.perf_counter() - t0) * 1000.0
             if resp.status_code != 200:

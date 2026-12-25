@@ -7,6 +7,7 @@ from decimal import Decimal, ROUND_FLOOR, localcontext
 
 from .amm_math import AmmError, simulate_amm_leg
 from .types import BatchProblem, ExecutionPlan, VerificationResult
+from clearnet.settlement.eip712 import verify_intent_eip712
 
 USDC_MICRO = 1_000_000
 
@@ -115,6 +116,21 @@ def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResul
                 reason=f"invalid fill amounts for {fill.intent_id}",
                 total_intents=total_intents,
             )
+
+        if problem.require_intent_signatures or intent.signature is not None:
+            sig_ok, sig_err = verify_intent_eip712(
+                intent,
+                chain_id=problem.chain_id,
+                verifying_contract=problem.verifying_contract,
+                now_ts=problem.timestamp,
+                token_addresses=problem.token_addresses,
+            )
+            if not sig_ok:
+                return VerificationResult(
+                    valid=False,
+                    reason=f"invalid_intent_signature:{intent.intent_id}:{sig_err}",
+                    total_intents=total_intents,
+                )
 
         if not intent.allow_partial:
             if fill.amount_in_filled != intent.amount_in:

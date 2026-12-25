@@ -11,7 +11,7 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from clearnet.chain.subtensor import ChainClient
+from clearnet.chain.subtensor import ChainClient, sign_message
 from clearnet.engine.generator import canonical_epoch_prices, fetch_live_spot_prices, generate_batch
 from clearnet.network.validator_node import MinerEndpoint, ValidatorEngine
 from clearnet.scoring.mechanism import IncentiveMechanism
@@ -133,12 +133,24 @@ async def main() -> None:
         baseline_solver_fn=BaselineGreedySolver().solve,
         state_path=ROOT / args.state_file if args.state_file else None,
     )
+    val_hotkey = None
+    val_signer = None
+    try:
+        wallet = chain.wallet
+        val_hotkey = wallet.hotkeypub.ss58_address
+        kp = wallet.hotkey
+        val_signer = lambda msg, k=kp: sign_message(k, msg)
+    except Exception:
+        pass
+
     validator = ValidatorEngine(
         miners=miners,
         mechanism=mech,
         chain_client=chain,
         telemetry_path=ROOT / args.telemetry,
         verify_signatures=True,
+        validator_hotkey=val_hotkey,
+        validator_signer=val_signer,
     )
     prices = fetch_live_spot_prices(timeout_s=3.0) if (args.live_prices or args.netuid <= 0) else None
     print(
