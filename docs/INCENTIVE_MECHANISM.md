@@ -63,7 +63,7 @@ For each verified plan, net surplus (in integer USDC micro-units) is:
 $$S_{\text{net}} = \sum_{u} \text{val}_{\text{USDC}}(\text{out}_u - \text{min\_out}_u) - \sum_{\ell} \text{gas}(\text{type}_\ell)$$
 
 1. **Baseline Floor & Completeness Multiplier:** Validator runs its built-in single-hop sequential `BaselineGreedySolver` and clamps $S_{\text{base}} = \max(0, S_{\text{base,raw}})$. Excess surplus is $E_i = \max(0, S_{\text{net},i} - S_{\text{base}})$. Raw score is multiplied by quadratic fill completeness $(|\text{fills}_i| / |\text{intents}|)^2$ so dropping intents is strongly penalized.
-2. **Latency Taper:** $L_i = 1.0$ for commit latency $\le 1500\text{ ms}$, tapering linearly to $0.5$ at $5000\text{ ms}$. (Commit latency only; reveal must satisfy the SLA timeout.)
+2. **Latency Taper:** $L_i = 1.0$ for commit latency $\le 3000\text{ ms}$, tapering linearly to $0.5$ at $5000\text{ ms}$. (Commit latency only; reveal must satisfy the SLA timeout.)
 3. **Broad Cluster-Cap Sybil Defense, Routing-Group WTA, Convexity & Per-Coldkey Cap:**
    Every valid plan with $E_i > 0$ is clustered via connected components over near-equivalent economic outcomes, using pool-agnostic signals: matching economic-flow fingerprints, near-equal total outcome (excess, CoW volume, AMM volume within tight bounds), relative L1 distance between pool-agnostic economic-flow vectors ($\le 2.5\%$), relative L1 distance between AMM pair vectors ($\le 0.2\%$), or hop-agnostic fill/leg overlap in the same CoW regime. This catches exact copies, CoW-surplus redistribution, token-pair detours, and chunking/pool-split hyperparameter variants.
    For any cluster of size $k \ge 2$:

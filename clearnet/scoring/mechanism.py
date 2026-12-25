@@ -97,7 +97,7 @@ class IncentiveMechanism:
         alpha: float = 0.25,
         slash_penalty: float = 0.35,
         sybil_exponent: float = 1.5,
-        target_latency_ms: float = 1_500.0,
+        target_latency_ms: float = 3_000.0,
         commit_sla_ms: float = 5_000.0,
         reveal_sla_ms: float = 3_000.0,
         state_path: Path | str | None = None,

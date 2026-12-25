@@ -59,10 +59,13 @@ async def test_e2e_15_round_redteam_tournament():
         alpha=0.3,
         slash_penalty=0.35,
         sybil_exponent=1.5,
+        target_latency_ms=10_000.0,
+        commit_sla_ms=15_000.0,
     )
     validator = ValidatorEngine(
         miners=miners,
         mechanism=mech,
+        commit_timeout_s=15.0,
         verify_signatures=True,
     )
 
@@ -96,7 +99,16 @@ async def test_e2e_sybil_total_weight_capped_at_unique():
         _make_endpoint(1, "cow", cow),
         _make_endpoint(2, "split_solo", split),
     ]
-    v_solo = ValidatorEngine(miners=m_solo, verify_signatures=True)
+    v_solo = ValidatorEngine(
+        miners=m_solo,
+        mechanism=IncentiveMechanism(
+            baseline_solver_fn=BaselineGreedySolver().solve,
+            target_latency_ms=10_000.0,
+            commit_sla_ms=15_000.0,
+        ),
+        commit_timeout_s=15.0,
+        verify_signatures=True,
+    )
     r_solo = await v_solo.run_tournament(num_rounds=8, base_seed=9900)
     solo_split_share = r_solo[-1].scoring.weights[2]
 
@@ -107,7 +119,16 @@ async def test_e2e_sybil_total_weight_capped_at_unique():
         _make_endpoint(3, "sybil_2", SybilCopierSolver(split)),
         _make_endpoint(4, "sybil_3", SybilCopierSolver(split)),
     ]
-    v_sybil = ValidatorEngine(miners=m_sybil, verify_signatures=True)
+    v_sybil = ValidatorEngine(
+        miners=m_sybil,
+        mechanism=IncentiveMechanism(
+            baseline_solver_fn=BaselineGreedySolver().solve,
+            target_latency_ms=10_000.0,
+            commit_sla_ms=15_000.0,
+        ),
+        commit_timeout_s=15.0,
+        verify_signatures=True,
+    )
     r_sybil = await v_sybil.run_tournament(num_rounds=8, base_seed=9900)
     sybil_total_share = sum(r_sybil[-1].scoring.weights[u] for u in (2, 3, 4))
 
