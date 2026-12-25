@@ -62,10 +62,16 @@ $$S_{\text{net}} = \sum_{u} \text{val}_{\text{USDC}}(\text{out}_u - \text{min\_o
 
 1. **Baseline Floor & Completeness Multiplier:** Validator runs its built-in single-hop sequential `BaselineGreedySolver` and clamps $S_{\text{base}} = \max(0, S_{\text{base,raw}})$. Excess surplus is $E_i = \max(0, S_{\text{net},i} - S_{\text{base}})$. Raw score is multiplied by quadratic fill completeness $(|\text{fills}_i| / |\text{intents}|)^2$ so dropping intents is strongly penalized.
 2. **Latency Taper:** $L_i = 1.0$ for commit latency $\le 1500\text{ ms}$, tapering linearly to $0.5$ at $5000\text{ ms}$. (Commit latency only; reveal must satisfy the SLA timeout.)
-3. **Super-Linear Sybil Copy Penalty (Pool-Agnostic + L1 Outcome Clustering):** Every valid plan with $E_i > 0$ is clustered via connected components. Two miners share a cluster if EITHER their **pool-agnostic economic fingerprint** matches (aggregating AMM flow by `(token_in, token_out)` and omitting `pool_id` and `cow_transfers`), OR their **per-intent USDC payout vectors** are within `1.5%` relative L1 distance (`outcome_l1_distance <= 0.015`). Thus splitting 1–5% across alternate pools or tweaking CoW amounts still keeps all copies in the same cluster of size $k$, where each receives penalty $P(k) = 1 / k^{1.5}$:
-   - Against any unique honest competitor, cloning one plan across $k$ UIDs reduces total combined pre-normalization score to $k / k^{1.5} = 1 / \sqrt{k} < 1$ (e.g. `k=4` yields `0.50x`).
-   - *Note:* If every positive-scoring miner submits the same plan, post-penalty normalization still distributes `100%` across that cluster; full Sybil defense on mainnet pairs this with stake-weighted coldkey diversity.
-4. **Rolling EMA with Multiplicative Slash:**
+3. **Super-Linear Sybil Copy Penalty, Leader Exemption, Convexity & Per-Coldkey Cap:**
+   Every valid plan with $E_i > 0$ is clustered via connected components. Two miners share a cluster if ANY of:
+   - their **pool-agnostic economic fingerprint** matches (`fingerprint_plan`), OR
+   - their **economic flow vectors** are within `2.5%` relative L1 distance (`outcome_l1_distance <= 0.025`), OR
+   - they operate in the **same CoW regime** ($\max(\text{CoW}_a, \text{CoW}_b) = 0$ or $|\text{CoW}_a - \text{CoW}_b| / \max \le 0.10$) AND either their **hop-agnostic per-intent surplus vectors** match within `5.0%` L1 (`fill_surplus_vector`) OR `>= 75%` of their filled intent outputs match within `0.1%` (`intent_fill_overlap >= 0.75`, catching intermediate token-pair detours!).
+   For any cluster of size $k \ge 2$:
+   - If the top-scoring plan strictly beats second place by $\ge 0.5\%$, only that strict leader receives effective `cluster_size = 1` (`1.0x`) while degraded variants take $P(k) = 1 / k^{1.5}$. If clones are tied within `0.5%`, every member receives $1 / k^{1.5}$.
+   - Raw scores are also scaled by **winner-quality convexity** $(E_i / E_{\max})^6$, crushing deliberate detour degradation, and a **per-coldkey hard cap** zeroes duplicate UIDs sharing an active `coldkey`.
+4. **Rolling EMA with Hotkey-Rotation Reset & Multiplicative Slash:**
+   - If a UID rotates to a new `hotkey`, its prior `ema_scores[uid]` resets to `0.0` before scoring so rotated keys never inherit accrued trust.
    - Honest round: $\text{EMA}_i^{(t)} = (1 - \alpha)\,\text{EMA}_i^{(t-1)} + \alpha \cdot \hat{r}_i^{(t)}$ ($\alpha = 0.25$)
    - Slashed round (`invalid_sig`, `commit_mismatch`, `invalid_plan`, timeout): $\text{EMA}_i^{(t)} = (1 - \lambda)\,\text{EMA}_i^{(t-1)}$ ($\lambda = 0.35$)
 5. **On-Chain Normalization:** Final Bittensor weights are L1-normalized ($\sum w_i = 1.0$) and quantized to `u16` (`sum <= 65535`) via `bt.SetWeights`.

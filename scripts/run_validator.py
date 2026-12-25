@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from clearnet.chain.subtensor import ChainClient
-from clearnet.engine.generator import fetch_live_spot_prices, generate_batch
+from clearnet.engine.generator import canonical_epoch_prices, fetch_live_spot_prices, generate_batch
 from clearnet.network.validator_node import MinerEndpoint, ValidatorEngine
 
 
@@ -29,7 +29,10 @@ def parse_miners(spec: str) -> list[MinerEndpoint]:
     return endpoints
 
 
-def discover_miners_from_metagraph(chain: ChainClient) -> list[MinerEndpoint]:
+def discover_miners_from_metagraph(
+    chain: ChainClient,
+    nat_loopback_ip: str = "",
+) -> list[MinerEndpoint]:
     """Permissionlessly discover active miners with published Axon IP:port from live metagraph."""
     own_hk = ""
     try:
@@ -43,13 +46,15 @@ def discover_miners_from_metagraph(chain: ChainClient) -> list[MinerEndpoint]:
             continue
         if not n.axon_ip or n.axon_port <= 0:
             continue
-        url = f"http://{n.axon_ip}:{n.axon_port}"
+        host = "127.0.0.1" if (nat_loopback_ip and n.axon_ip == nat_loopback_ip) else n.axon_ip
+        url = f"http://{host}:{n.axon_port}"
         endpoints.append(
             MinerEndpoint(
                 uid=n.uid,
                 hotkey=n.hotkey,
                 name=f"uid_{n.uid}",
                 base_url=url,
+                coldkey=n.coldkey,
             )
         )
     return endpoints
@@ -70,6 +75,8 @@ async def main() -> None:
     parser.add_argument("--wallet", default="clearnet_test_validator")
     parser.add_argument("--hotkey", default="default")
     parser.add_argument("--live-weights", action="store_true", help="Submit real SetWeights extrinsics on-chain")
+    parser.add_argument("--live-prices", action="store_true", help="Use CoinGecko spot prices instead of chain-canonical prices")
+    parser.add_argument("--nat-loopback-ip", default="", help="Optional local NAT public IP to route to 127.0.0.1 after metagraph discovery")
     parser.add_argument("--telemetry", default="data/rounds.jsonl")
     parser.add_argument("--base-seed", type=int, default=2026_1224)
     args = parser.parse_args()
@@ -86,7 +93,7 @@ async def main() -> None:
     if args.miners.strip():
         miners = parse_miners(args.miners)
     elif args.netuid > 0:
-        miners = discover_miners_from_metagraph(chain)
+        miners = discover_miners_from_metagraph(chain, nat_loopback_ip=args.nat_loopback_ip.strip())
         print(f"Auto-discovered {len(miners)} axon-serving miners from {args.network} NetUID {args.netuid}")
     else:
         miners = []
@@ -100,7 +107,7 @@ async def main() -> None:
         telemetry_path=ROOT / args.telemetry,
         verify_signatures=True,
     )
-    prices = fetch_live_spot_prices(timeout_s=3.0)
+    prices = fetch_live_spot_prices(timeout_s=3.0) if (args.live_prices or args.netuid <= 0) else None
     print(
         f"Validator starting: network={args.network} netuid={args.netuid} "
         f"dry_run={dry_run} miners={len(miners)}"
@@ -109,22 +116,26 @@ async def main() -> None:
     idx = 0
     last_epoch_blk = -1
     while args.rounds == 0 or idx < args.rounds:
-        idx += 1
         if args.netuid > 0:
             round_id, seed, epoch_blk = chain.get_epoch_seed(epoch_length_blocks=args.epoch_blocks)
             if epoch_blk == last_epoch_blk:
-                round_id = f"{round_id}_r{idx}"
+                print(f"[{round_id}] waiting for next {args.epoch_blocks}-block chain epoch...")
+                await asyncio.sleep(args.interval)
+                continue
             last_epoch_blk = epoch_blk
             block_ref = epoch_blk
+            epoch_prices = prices if prices is not None else canonical_epoch_prices(seed)
         else:
-            round_id = f"round_{idx:03d}"
-            seed = args.base_seed + idx * 7919
+            round_id = f"round_{idx + 1:03d}"
+            seed = args.base_seed + (idx + 1) * 7919
             block_ref = 0
+            epoch_prices = prices
 
+        idx += 1
         problem = generate_batch(
             round_id=round_id,
             seed=seed,
-            live_prices=prices,
+            live_prices=epoch_prices,
             block_ref=block_ref,
         )
         res = await validator.run_round(problem, submit_weights=True)

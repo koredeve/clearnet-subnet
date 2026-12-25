@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import defaultdict
 from typing import Callable
 
 from pydantic import BaseModel, Field
@@ -11,7 +11,9 @@ from clearnet.engine.types import BatchProblem, ExecutionPlan
 from clearnet.engine.verifier import USDC_MICRO, verify_plan
 from .canonical import (
     economic_flow_vector,
+    fill_surplus_vector,
     fingerprint_plan,
+    intent_fill_overlap,
     outcome_l1_distance,
     verify_commitment,
 )
@@ -22,6 +24,7 @@ U16_MAX = 65_535
 class MinerSubmission(BaseModel):
     uid: int
     hotkey: str
+    coldkey: str = ""
     commit_hash: str | None = None
     commit_latency_ms: float = 0.0
     reveal_plan: ExecutionPlan | None = None
@@ -33,6 +36,7 @@ class MinerSubmission(BaseModel):
 class MinerScoreDetail(BaseModel):
     uid: int
     hotkey: str
+    coldkey: str = ""
     valid: bool
     slashed: bool
     reason: str
@@ -45,6 +49,7 @@ class MinerScoreDetail(BaseModel):
     filled_intents: int = 0
     commit_latency_ms: float = 0.0
     latency_multiplier: float = 0.0
+    quality_multiplier: float = 1.0
     cluster_fingerprint: str | None = None
     cluster_size: int = 1
     sybil_penalty: float = 1.0
@@ -94,6 +99,7 @@ class IncentiveMechanism:
         self.commit_sla_ms = commit_sla_ms
         self.reveal_sla_ms = reveal_sla_ms
         self.ema_scores: dict[int, float] = {}
+        self.last_hotkey_by_uid: dict[int, str] = {}
 
     def _latency_multiplier(self, latency_ms: float) -> float:
         if latency_ms <= self.target_latency_ms:
@@ -117,14 +123,23 @@ class IncentiveMechanism:
         details: list[MinerScoreDetail] = []
         valid_indices: list[int] = []
         outcome_vecs: dict[int, dict[str, int]] = {}
+        fill_vecs: dict[int, dict[str, int]] = {}
+        plans_by_idx: dict[int, ExecutionPlan] = {}
+        coldkeys_by_idx: dict[int, str] = {}
 
-        # Pass 1: cryptographic, SLA, commit-reveal, and deterministic plan verification
+        # Pass 1: hotkey-rotation EMA reset, SLA, commit-reveal, and deterministic plan verification
         for sub in submissions:
+            prev_hk = self.last_hotkey_by_uid.get(sub.uid)
+            if prev_hk and prev_hk != sub.hotkey:
+                self.ema_scores[sub.uid] = 0.0
+            self.last_hotkey_by_uid[sub.uid] = sub.hotkey
+
             if not sub.signature_valid:
                 details.append(
                     MinerScoreDetail(
                         uid=sub.uid,
                         hotkey=sub.hotkey,
+                        coldkey=sub.coldkey,
                         valid=False,
                         slashed=True,
                         reason="invalid_signature",
@@ -138,6 +153,7 @@ class IncentiveMechanism:
                     MinerScoreDetail(
                         uid=sub.uid,
                         hotkey=sub.hotkey,
+                        coldkey=sub.coldkey,
                         valid=False,
                         slashed=True,
                         reason="missing_commit",
@@ -151,6 +167,7 @@ class IncentiveMechanism:
                     MinerScoreDetail(
                         uid=sub.uid,
                         hotkey=sub.hotkey,
+                        coldkey=sub.coldkey,
                         valid=False,
                         slashed=True,
                         reason="commit_timeout",
@@ -164,6 +181,7 @@ class IncentiveMechanism:
                     MinerScoreDetail(
                         uid=sub.uid,
                         hotkey=sub.hotkey,
+                        coldkey=sub.coldkey,
                         valid=False,
                         slashed=True,
                         reason="missing_reveal",
@@ -177,6 +195,7 @@ class IncentiveMechanism:
                     MinerScoreDetail(
                         uid=sub.uid,
                         hotkey=sub.hotkey,
+                        coldkey=sub.coldkey,
                         valid=False,
                         slashed=True,
                         reason="reveal_timeout",
@@ -196,6 +215,7 @@ class IncentiveMechanism:
                     MinerScoreDetail(
                         uid=sub.uid,
                         hotkey=sub.hotkey,
+                        coldkey=sub.coldkey,
                         valid=False,
                         slashed=True,
                         reason="commit_mismatch",
@@ -210,6 +230,7 @@ class IncentiveMechanism:
                     MinerScoreDetail(
                         uid=sub.uid,
                         hotkey=sub.hotkey,
+                        coldkey=sub.coldkey,
                         valid=False,
                         slashed=True,
                         reason=f"invalid_plan:{ver.reason}",
@@ -223,13 +244,18 @@ class IncentiveMechanism:
             lat_mult = self._latency_multiplier(sub.commit_latency_ms)
 
             if excess_micro > 0:
-                valid_indices.append(len(details))
-                outcome_vecs[len(details)] = economic_flow_vector(problem, sub.reveal_plan)
+                idx_pos = len(details)
+                valid_indices.append(idx_pos)
+                outcome_vecs[idx_pos] = economic_flow_vector(problem, sub.reveal_plan)
+                fill_vecs[idx_pos] = fill_surplus_vector(problem, sub.reveal_plan)
+                plans_by_idx[idx_pos] = sub.reveal_plan
+                coldkeys_by_idx[idx_pos] = sub.coldkey
 
             details.append(
                 MinerScoreDetail(
                     uid=sub.uid,
                     hotkey=sub.hotkey,
+                    coldkey=sub.coldkey,
                     valid=True,
                     slashed=False,
                     reason="ok" if excess_micro > 0 else "below_or_equal_baseline",
@@ -246,9 +272,8 @@ class IncentiveMechanism:
                 )
             )
 
-        # Pass 2: Connected-component Sybil / near-duplicate clustering
-        # Two positive miners share a cluster if their pool-agnostic fingerprint matches OR
-        # their per-intent economic outcome vectors are within 1.5% relative L1 distance.
+        # Pass 2: Connected-component Sybil clustering (pool-agnostic, hop-agnostic fill surplus,
+        # strict leader exemption, winner-quality convexity, and per-coldkey hard cap)
         parent = {idx: idx for idx in valid_indices}
 
         def find(x: int) -> int:
@@ -266,24 +291,76 @@ class IncentiveMechanism:
             idx_a = valid_indices[pos_i]
             fp_a = details[idx_a].cluster_fingerprint
             vec_a = outcome_vecs[idx_a]
+            cow_a = details[idx_a].cow_volume_usdc
             for pos_j in range(pos_i + 1, len(valid_indices)):
                 idx_b = valid_indices[pos_j]
                 fp_b = details[idx_b].cluster_fingerprint
-                if fp_a == fp_b or outcome_l1_distance(vec_a, outcome_vecs[idx_b]) <= 0.025:
+                cow_b = details[idx_b].cow_volume_usdc
+                hi_cow = max(cow_a, cow_b)
+                same_cow_regime = (hi_cow == 0.0) or (abs(cow_a - cow_b) / hi_cow <= 0.10)
+                hop_agnostic_match = same_cow_regime and (
+                    outcome_l1_distance(fill_vecs[idx_a], fill_vecs[idx_b]) <= 0.05
+                    or intent_fill_overlap(plans_by_idx[idx_a], plans_by_idx[idx_b], tol=0.001) >= 0.75
+                )
+                if (
+                    fp_a == fp_b
+                    or outcome_l1_distance(vec_a, outcome_vecs[idx_b]) <= 0.025
+                    or hop_agnostic_match
+                ):
                     union(idx_a, idx_b)
 
-        root_counts = Counter(find(idx) for idx in valid_indices)
-        total_raw = 0.0
+        clusters: dict[int, list[int]] = defaultdict(list)
+        for idx in valid_indices:
+            clusters[find(idx)].append(idx)
+
+        effective_cluster_size: dict[int, int] = {}
+        for members in clusters.values():
+            k = len(members)
+            for idx in members:
+                effective_cluster_size[idx] = k
+            if k >= 2:
+                ranked = sorted(members, key=lambda i: details[i].excess_surplus_usdc, reverse=True)
+                best_m = details[ranked[0]].excess_surplus_usdc
+                second_m = details[ranked[1]].excess_surplus_usdc
+                if best_m >= second_m * 1.005:
+                    effective_cluster_size[ranked[0]] = 1
+
+        best_excess = max((details[idx].excess_surplus_usdc for idx in valid_indices), default=0.0)
+        total_it = max(1, len(problem.intents))
+
         for idx in valid_indices:
             d = details[idx]
-            k = max(1, root_counts[find(idx)])
-            penalty = 1.0 / (k**self.sybil_exponent)
-            total_it = max(1, len(problem.intents))
+            k_eff = max(1, effective_cluster_size[idx])
+            penalty = 1.0 / (k_eff**self.sybil_exponent)
             completeness = min(1.0, d.filled_intents / total_it)
-            d.cluster_size = k
+            quality_mult = (d.excess_surplus_usdc / best_excess) ** 6 if best_excess > 0 else 1.0
+            d.cluster_size = k_eff
             d.sybil_penalty = penalty
-            d.raw_score = d.excess_surplus_usdc * d.latency_multiplier * penalty * (completeness**2)
-            total_raw += d.raw_score
+            d.quality_multiplier = quality_mult
+            d.raw_score = (
+                d.excess_surplus_usdc
+                * d.latency_multiplier
+                * penalty
+                * (completeness**2)
+                * quality_mult
+            )
+
+        # Per-coldkey hard cap: at most one scoring UID per coldkey (highest raw_score wins)
+        by_coldkey: dict[str, list[int]] = defaultdict(list)
+        for idx in valid_indices:
+            ck = coldkeys_by_idx.get(idx, "")
+            if ck:
+                by_coldkey[ck].append(idx)
+        for ck_members in by_coldkey.values():
+            if len(ck_members) <= 1:
+                continue
+            winner_idx = max(ck_members, key=lambda i: (details[i].raw_score, -details[i].uid))
+            for idx in ck_members:
+                if idx != winner_idx:
+                    details[idx].raw_score = 0.0
+                    details[idx].reason = "coldkey_duplicate_capped"
+
+        total_raw = sum(details[idx].raw_score for idx in valid_indices)
 
         # Pass 3: Round normalization & EMA + multiplicative slash update
         for d in details:

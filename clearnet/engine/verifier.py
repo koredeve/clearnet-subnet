@@ -193,6 +193,7 @@ def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResul
     # Replay AMM legs sequentially against shared pools & per-intent escrow
     amm_counts = {"v2": 0, "v3": 0, "curve": 0}
     amm_volume_usdc = 0
+    intent_adj: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     for idx, leg in enumerate(plan.amm_legs):
         if leg.token_in not in problem.tokens or leg.token_out not in problem.tokens:
             return VerificationResult(
@@ -207,12 +208,39 @@ def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResul
                 total_intents=total_intents,
             )
         intent = intent_map[leg.intent_id]
+        if leg.token_in == leg.token_out:
+            return VerificationResult(
+                valid=False,
+                reason=f"amm_leg[{idx}] self-loop on {leg.intent_id} ({leg.token_in}->{leg.token_out})",
+                total_intents=total_intents,
+            )
         if leg.token_out == intent.token_in or leg.token_in == intent.token_out:
             return VerificationResult(
                 valid=False,
                 reason=f"amm_leg[{idx}] closed cycle / reverse leg on {leg.intent_id} ({leg.token_in}->{leg.token_out})",
                 total_intents=total_intents,
             )
+        # Per-intent directed token graph acyclicity check (blocks intermediate-token cycles)
+        adj = intent_adj[leg.intent_id]
+        if leg.token_out in adj:
+            stack = [leg.token_out]
+            seen_nodes = {leg.token_out}
+            while stack:
+                cur_tok = stack.pop()
+                if cur_tok == leg.token_in:
+                    return VerificationResult(
+                        valid=False,
+                        reason=(
+                            f"amm_leg[{idx}] intermediate closed cycle on {leg.intent_id} "
+                            f"({leg.token_in}->{leg.token_out})"
+                        ),
+                        total_intents=total_intents,
+                    )
+                for nxt in adj.get(cur_tok, ()):
+                    if nxt not in seen_nodes:
+                        seen_nodes.add(nxt)
+                        stack.append(nxt)
+        adj[leg.token_in].add(leg.token_out)
         if intent_bal[leg.intent_id][leg.token_in] < leg.amount_in:
             return VerificationResult(
                 valid=False,

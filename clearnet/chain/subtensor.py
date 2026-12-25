@@ -192,7 +192,7 @@ class ChainClient:
     def get_current_block(self) -> int:
         return int(self.subtensor.block)
 
-    def get_block_hash(self, block_number: int) -> str:
+    def get_block_hash(self, block_number: int, strict: bool = True) -> str:
         try:
             info = self.subtensor.block_info(block_number)
             if isinstance(info, dict) and info.get("hash"):
@@ -200,8 +200,13 @@ class ChainClient:
             h = getattr(info, "hash", None) or getattr(info, "block_hash", None)
             if h:
                 return str(h)
-        except Exception:
-            pass
+        except Exception as exc:
+            if strict:
+                raise RuntimeError(
+                    f"Failed to fetch canonical block hash for block {block_number}: {exc}"
+                ) from exc
+        if strict:
+            raise RuntimeError(f"Failed to fetch canonical block hash for block {block_number}")
         return f"blk_{block_number}"
 
     def get_balance_tao(self, ss58_address: str | None = None) -> float:
@@ -231,10 +236,10 @@ class ChainClient:
         return 100
 
     def get_epoch_seed(self, epoch_length_blocks: int = 10) -> tuple[str, int, int]:
-        """Anchor round_id + seed to chain block so independent validators agree."""
+        """Anchor round_id + seed to chain block so independent validators agree (fail-closed)."""
         cur_blk = self.get_current_block()
         epoch_blk = (cur_blk // max(1, epoch_length_blocks)) * max(1, epoch_length_blocks)
-        blk_hash = self.get_block_hash(epoch_blk)
+        blk_hash = self.get_block_hash(epoch_blk, strict=True)
         return derive_epoch_seed(self.network, self.netuid, cur_blk, blk_hash, epoch_length_blocks)
 
     def serve_axon(self, ip: str, port: int, protocol: int = 4, version: int = 1) -> dict[str, Any]:

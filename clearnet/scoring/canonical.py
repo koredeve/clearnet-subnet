@@ -129,22 +129,15 @@ def fingerprint_plan(plan: ExecutionPlan, bucket_bps: int = 100) -> str:
     return hashlib.sha256(blob).hexdigest()[:24]
 
 
-def economic_flow_vector(problem: BatchProblem, plan: ExecutionPlan) -> dict[str, int]:
-    """Pool-agnostic economic flow vector in integer USDC micro-units per (token_in, token_out) pair.
+def problem_hash(problem: BatchProblem) -> str:
+    """Canonical SHA-256 hex digest binding exact BatchProblem state & intents."""
+    blob = json.dumps(problem.model_dump(), sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
 
-    Captures:
-    - Net AMM flow per directed token pair (pool_id-independent -> catches V3<->V2 pool splits!)
-    - Net surplus per intent above min_amount_out
-    Never collapses distinct CoW-netting vs pure-AMM solvers together.
-    """
+
+def fill_surplus_vector(problem: BatchProblem, plan: ExecutionPlan) -> dict[str, int]:
+    """Hop-agnostic per-intent surplus vector in integer USDC micro-units."""
     vec: dict[str, int] = {}
-    for leg in plan.amm_legs:
-        tok = problem.tokens.get(leg.token_in)
-        if tok is None:
-            continue
-        key = f"amm:{leg.token_in}->{leg.token_out}"
-        vec[key] = vec.get(key, 0) + raw_to_usdc_micro(leg.amount_in, tok.decimals, tok.price_usdc)
-
     intent_map = {it.intent_id: it for it in problem.intents}
     for f in plan.fills:
         it = intent_map.get(f.intent_id)
@@ -158,6 +151,41 @@ def economic_flow_vector(problem: BatchProblem, plan: ExecutionPlan) -> dict[str
         )
         surplus = max(0, f.amount_out_received - min_req)
         vec[f"sur:{f.intent_id}"] = raw_to_usdc_micro(surplus, tok.decimals, tok.price_usdc)
+    return vec
+
+
+def intent_fill_overlap(plan_a: ExecutionPlan, plan_b: ExecutionPlan, tol: float = 0.001) -> float:
+    """Fraction of filled intents matching within relative tolerance `tol`."""
+    m_a = {f.intent_id: f.amount_out_received for f in plan_a.fills}
+    m_b = {f.intent_id: f.amount_out_received for f in plan_b.fills}
+    keys = set(m_a) | set(m_b)
+    if not keys:
+        return 0.0
+    matches = 0
+    for k in keys:
+        a = m_a.get(k, 0)
+        b = m_b.get(k, 0)
+        hi = max(a, b)
+        if hi > 0 and abs(a - b) / hi <= tol:
+            matches += 1
+    return matches / len(keys)
+
+
+def economic_flow_vector(problem: BatchProblem, plan: ExecutionPlan) -> dict[str, int]:
+    """Pool-agnostic economic flow vector in integer USDC micro-units per (token_in, token_out) pair.
+
+    Captures:
+    - Net AMM flow per directed token pair (pool_id-independent -> catches V3<->V2 pool splits!)
+    - Net surplus per intent above min_amount_out
+    Never collapses distinct CoW-netting vs pure-AMM solvers together.
+    """
+    vec = fill_surplus_vector(problem, plan)
+    for leg in plan.amm_legs:
+        tok = problem.tokens.get(leg.token_in)
+        if tok is None:
+            continue
+        key = f"amm:{leg.token_in}->{leg.token_out}"
+        vec[key] = vec.get(key, 0) + raw_to_usdc_micro(leg.amount_in, tok.decimals, tok.price_usdc)
     return vec
 
 

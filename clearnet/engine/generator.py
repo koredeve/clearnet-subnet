@@ -39,6 +39,19 @@ TOKEN_DECIMALS: dict[str, int] = {
 }
 
 
+def canonical_epoch_prices(seed: int) -> dict[str, float]:
+    """Derive deterministic oracle prices purely from chain-anchored seed (zero external drift)."""
+    rng = random.Random(int(seed) ^ 0x434C_4541_524E_4554)
+    return {
+        "USDC": 1.0,
+        "USDT": round(DEFAULT_PRICES_USDC["USDT"] * rng.uniform(0.9995, 1.0005), 6),
+        "DAI": round(DEFAULT_PRICES_USDC["DAI"] * rng.uniform(0.9995, 1.0005), 6),
+        "WETH": round(DEFAULT_PRICES_USDC["WETH"] * rng.uniform(0.97, 1.03), 4),
+        "WBTC": round(DEFAULT_PRICES_USDC["WBTC"] * rng.uniform(0.97, 1.03), 2),
+        "wstETH": round(DEFAULT_PRICES_USDC["wstETH"] * rng.uniform(0.97, 1.03), 4),
+    }
+
+
 def fetch_live_spot_prices(timeout_s: float = 3.0) -> dict[str, float]:
     """Fetch live spot prices from CoinGecko with clean fallback to defaults."""
     prices = dict(DEFAULT_PRICES_USDC)

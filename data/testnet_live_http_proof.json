@@ -1,0 +1,145 @@
+{
+  "verified_at_utc": "2026-12-25T03:27:06.168456+00:00",
+  "network": "test",
+  "netuid": 776,
+  "serve_axon_receipts": [
+    {
+      "uid": 1,
+      "role": "clearnet_test_miner1",
+      "ip": "105.127.13.128",
+      "port": 8091,
+      "extrinsic_id": "8735407-0006",
+      "block_hash": "0x6e2d4b6209c39803a2767df4b733653637b203ad7af995853d3dd01a37d48750",
+      "explorer_url": "https://testnet.taostats.io/extrinsic/8735407-0006"
+    },
+    {
+      "uid": 2,
+      "role": "clearnet_test_miner2",
+      "ip": "105.127.13.128",
+      "port": 8092,
+      "extrinsic_id": "8735410-0006",
+      "block_hash": "0xefa523db11ef85a614fb1aaefda051731e3c0cb0e925d0806587a6f6bee4c977",
+      "explorer_url": "https://testnet.taostats.io/extrinsic/8735410-0006"
+    }
+  ],
+  "metagraph_neurons": [
+    {
+      "uid": 0,
+      "hotkey": "5DtJvv5au6P7bGVypMtni881AxEkha9tHr9TeZAnuz9iTdAp",
+      "coldkey": "5E2GMiBzSNmWjgguriTMxdzYbxWoS1QNUNQYLYuq9ifWidBs",
+      "stake_tao": 8480.604237316,
+      "validator_permit": true,
+      "axon_ip": "",
+      "axon_port": 0
+    },
+    {
+      "uid": 1,
+      "hotkey": "5D59Ze1nRrz4K5uxoj9f5gf8DeZoeVFUZ5HULrPYEYdiTk1b",
+      "coldkey": "5FsPkKZpiXR2yKCT3FtTNAuGR8L7x8qy7YidpFVJtdmBGESy",
+      "stake_tao": 0.0,
+      "validator_permit": false,
+      "axon_ip": "105.127.13.128",
+      "axon_port": 8091
+    },
+    {
+      "uid": 2,
+      "hotkey": "5FKhKrNvGnJrLLgCDhz8c5tLPdcoW8beoVF3ntFjx715gTD4",
+      "coldkey": "5GipEbegmq9Fgr6owWT5KdMGPWWjSiaBXfhGCyYCWjjY4orQ",
+      "stake_tao": 0.0,
+      "validator_permit": false,
+      "axon_ip": "105.127.13.128",
+      "axon_port": 8092
+    }
+  ],
+  "live_weights_read": {},
+  "timelocked_commits_count": 1,
+  "timelocked_commits_preview": [
+    "(5, [('5DtJvv5au6P7bGVypMtni881AxEkha9tHr9TeZAnuz9iTdAp', 8735244, '0x8b9d70ac0fdcc821b13e2618f0a525e7ef98fded53b81a955078bdbc16afe5c2c2222a1fac2861b14472daa26be8cb5319f1dfcb39959918984494f7d7cdb96208"
+  ],
+  "live_http_round": {
+    "timestamp_utc": "2026-12-25T03:26:37.851773+00:00",
+    "round_id": "sn776_blk8735410",
+    "seed": 10148648660270252930,
+    "num_intents": 12,
+    "baseline_surplus_usdc": 24485.987879,
+    "scoring": {
+      "round_id": "sn776_blk8735410",
+      "baseline_surplus_usdc": 24485.987879,
+      "baseline_net_surplus_micro": 24485987879,
+      "details": [
+        {
+          "uid": 1,
+          "hotkey": "5D59Ze1nRrz4K5uxoj9f5gf8DeZoeVFUZ5HULrPYEYdiTk1b",
+          "coldkey": "5FsPkKZpiXR2yKCT3FtTNAuGR8L7x8qy7YidpFVJtdmBGESy",
+          "valid": true,
+          "slashed": false,
+          "reason": "ok",
+          "gross_surplus_usdc": 32113.514362,
+          "gas_cost_usdc": 99.6,
+          "net_surplus_usdc": 32013.914362,
+          "excess_surplus_usdc": 7527.926483,
+          "cow_volume_usdc": 0.0,
+          "amm_volume_usdc": 848985.136084,
+          "filled_intents": 12,
+          "commit_latency_ms": 479.528,
+          "latency_multiplier": 1.0,
+          "quality_multiplier": 0.9976647457890792,
+          "cluster_fingerprint": "0094bad1bf562a64cfb83f2d",
+          "cluster_size": 2,
+          "sybil_penalty": 0.35355339059327373,
+          "raw_score": 2655.3085972314084,
+          "round_norm_score": 0.4993180880816797,
+          "ema_score": 0.12482952202041993
+        },
+        {
+          "uid": 2,
+          "hotkey": "5FKhKrNvGnJrLLgCDhz8c5tLPdcoW8beoVF3ntFjx715gTD4",
+          "coldkey": "5GipEbegmq9Fgr6owWT5KdMGPWWjSiaBXfhGCyYCWjjY4orQ",
+          "valid": true,
+          "slashed": false,
+          "reason": "ok",
+          "gross_surplus_usdc": 32116.448297,
+          "gas_cost_usdc": 99.6,
+          "net_surplus_usdc": 32016.848297,
+          "excess_surplus_usdc": 7530.860418,
+          "cow_volume_usdc": 0.0,
+          "amm_volume_usdc": 855727.167562,
+          "filled_intents": 12,
+          "commit_latency_ms": 174.964,
+          "latency_multiplier": 1.0,
+          "quality_multiplier": 1.0,
+          "cluster_fingerprint": "e4545bf6d62c14bb1b44dcfb",
+          "cluster_size": 2,
+          "sybil_penalty": 0.35355339059327373,
+          "raw_score": 2662.5612348685786,
+          "round_norm_score": 0.5006819119183203,
+          "ema_score": 0.12517047797958009
+        }
+      ],
+      "weights": {
+        "1": 0.4993180880816797,
+        "2": 0.5006819119183203
+      }
+    },
+    "chain_submit": {
+      "submitted": false,
+      "dry_run": true,
+      "network": "test",
+      "netuid": 776,
+      "uids": [
+        1,
+        2
+      ],
+      "weights": [
+        0.4993180880816797,
+        0.5006819119183203
+      ],
+      "extrinsic_id": null,
+      "block_hash": null,
+      "explorer_url": null,
+      "tx_hash": null,
+      "block_number": null,
+      "detail": "dry_run or netuid not yet registered"
+    }
+  }
+}

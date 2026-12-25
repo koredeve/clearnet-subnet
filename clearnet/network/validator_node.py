@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from clearnet.chain.subtensor import ChainClient, WeightSubmitResult, verify_signature
 from clearnet.engine.generator import generate_batch
 from clearnet.engine.types import BatchProblem, ExecutionPlan
-from clearnet.scoring.canonical import canonicalize_plan
+from clearnet.scoring.canonical import canonicalize_plan, problem_hash
 from clearnet.scoring.mechanism import IncentiveMechanism, MinerSubmission, RoundScoringResult
 from clearnet.solvers.baseline import BaselineGreedySolver
 from .miner_server import build_commit_sign_bytes, build_reveal_sign_bytes
@@ -28,6 +28,7 @@ class MinerEndpoint:
     hotkey: str
     name: str
     base_url: str
+    coldkey: str = ""
     transport: httpx.AsyncBaseTransport | None = None  # allows in-process ASGI FastAPI testing
 
 
@@ -70,6 +71,7 @@ class ValidatorEngine:
         self,
         miner: MinerEndpoint,
         problem: BatchProblem,
+        p_hash: str,
     ) -> tuple[MinerEndpoint, dict[str, Any] | None, float, bool]:
         t0 = time.perf_counter()
         payload = problem.model_dump()
@@ -84,9 +86,9 @@ class ValidatorEngine:
             if resp.status_code != 200:
                 return miner, None, latency_ms, False
             data = resp.json()
-            sig_ok = True
-            if self.verify_signatures:
-                msg = build_commit_sign_bytes(problem.round_id, data["hotkey"], data["commitment"])
+            sig_ok = data.get("problem_hash") == p_hash
+            if sig_ok and self.verify_signatures:
+                msg = build_commit_sign_bytes(problem.round_id, data["hotkey"], data["commitment"], p_hash)
                 sig_ok = (data["hotkey"] == miner.hotkey) and verify_signature(
                     miner.hotkey, msg, data["signature"]
                 )
@@ -99,6 +101,7 @@ class ValidatorEngine:
         self,
         miner: MinerEndpoint,
         round_id: str,
+        p_hash: str,
     ) -> tuple[MinerEndpoint, ExecutionPlan | None, str | None, float, bool]:
         t0 = time.perf_counter()
         try:
@@ -107,17 +110,20 @@ class ValidatorEngine:
                 transport=miner.transport,
                 timeout=self.reveal_timeout_s,
             ) as client:
-                resp = await client.post("/v1/reveal", json={"round_id": round_id})
+                resp = await client.post(
+                    "/v1/reveal",
+                    json={"round_id": round_id, "problem_hash": p_hash},
+                )
             latency_ms = (time.perf_counter() - t0) * 1000.0
             if resp.status_code != 200:
                 return miner, None, None, latency_ms, False
             data = resp.json()
             plan = ExecutionPlan.model_validate(data["plan"])
             salt = str(data["salt"])
-            sig_ok = True
-            if self.verify_signatures:
+            sig_ok = data.get("problem_hash") == p_hash
+            if sig_ok and self.verify_signatures:
                 canon = canonicalize_plan(plan)
-                msg = build_reveal_sign_bytes(round_id, data["hotkey"], salt, canon)
+                msg = build_reveal_sign_bytes(round_id, data["hotkey"], salt, canon, p_hash)
                 sig_ok = (data["hotkey"] == miner.hotkey) and verify_signature(
                     miner.hotkey, msg, data["signature"]
                 )
@@ -131,14 +137,16 @@ class ValidatorEngine:
         problem: BatchProblem,
         submit_weights: bool = False,
     ) -> RoundTelemetry:
+        p_hash = problem_hash(problem)
+
         # Phase 1: Parallel commits across all miners
         commit_results = await asyncio.gather(
-            *(self._commit_one(m, problem) for m in self.miners)
+            *(self._commit_one(m, problem, p_hash) for m in self.miners)
         )
 
         # Phase 2: Commit barrier passed -> parallel reveals
         reveal_results = await asyncio.gather(
-            *(self._reveal_one(m, problem.round_id) for m in self.miners)
+            *(self._reveal_one(m, problem.round_id, p_hash) for m in self.miners)
         )
 
         submissions: list[MinerSubmission] = []
@@ -150,6 +158,7 @@ class ValidatorEngine:
                 MinerSubmission(
                     uid=m.uid,
                     hotkey=m.hotkey,
+                    coldkey=m.coldkey,
                     commit_hash=commit_hash,
                     commit_latency_ms=round(c_lat, 3),
                     reveal_plan=r_plan,
