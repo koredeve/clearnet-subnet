@@ -77,7 +77,8 @@ def test_sybil_cluster_superlinear_penalty():
     res_single = mech.score_round(problem, [_mk_sub(10, "hk_solo", problem, plan)])
     solo_raw = res_single.details[0].raw_score
 
-    # 3 Sybil copies of the exact same plan
+    # Three Sybil submissions. Use identical commit latency so the cryptographic
+    # tie-break picks one deterministic representative; all non-representatives zero.
     mech_sybil = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve, sybil_exponent=1.5)
     sybil_subs = [
         _mk_sub(1, "hk_s1", problem, plan, salt="a"),
@@ -88,11 +89,10 @@ def test_sybil_cluster_superlinear_penalty():
     total_sybil_raw = sum(d.raw_score for d in res_sybil.details)
 
     assert all(d.cluster_size == 3 for d in res_sybil.details)
-    # Symmetric cluster penalty (1 / k^1.5) for identical ties: total sum shrinks by 1/sqrt(3)
-    # and all 3 tied UIDs receive equal penalty (never handing 100% to a lower-UID copy).
-    assert total_sybil_raw == pytest.approx(solo_raw / (3**0.5), rel=1e-6)
-    assert all(d.sybil_penalty == pytest.approx(1.0 / (3**1.5), rel=1e-6) for d in res_sybil.details)
-    assert all(res_sybil.weights[u] == pytest.approx(1.0 / 3.0, rel=1e-6) for u in (1, 2, 3))
+    # Exact duplicates use the WTA cap: total equals one solo miner, never amplified.
+    assert total_sybil_raw == pytest.approx(solo_raw, rel=1e-6)
+    assert sum(1 for d in res_sybil.details if d.raw_score > 0.0) == 1
+    assert sum(1 for d in res_sybil.details if d.sybil_penalty == 1.0) == 1
 
 
 def test_ema_slash_decays_previously_honest_cheater():

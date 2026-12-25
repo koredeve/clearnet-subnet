@@ -109,20 +109,34 @@ class BatchProblem(BaseModel):
         for g_k, g_v in self.gas_price_usdc.items():
             if g_v < 0:
                 raise ValueError(f"gas_price_usdc[{g_k}] must be non-negative")
+        seen_intents: set[str] = set()
         for idx, it in enumerate(self.intents):
+            if it.intent_id in seen_intents:
+                raise ValueError(f"duplicate intent_id {it.intent_id!r}")
+            seen_intents.add(it.intent_id)
             if it.token_in not in self.tokens:
                 raise ValueError(f"intents[{idx}].token_in {it.token_in!r} not in problem.tokens")
             if it.token_out not in self.tokens:
                 raise ValueError(f"intents[{idx}].token_out {it.token_out!r} not in problem.tokens")
             if it.token_in == it.token_out:
                 raise ValueError(f"intents[{idx}] token_in == token_out ({it.token_in!r})")
+        seen_pools: set[str] = set()
         for p in self.v2_pools:
+            if p.pool_id in seen_pools:
+                raise ValueError(f"duplicate pool_id {p.pool_id!r}")
+            seen_pools.add(p.pool_id)
             if p.token0 not in self.tokens or p.token1 not in self.tokens:
                 raise ValueError(f"v2_pool {p.pool_id!r} references unknown token")
         for p in self.v3_pools:
+            if p.pool_id in seen_pools:
+                raise ValueError(f"duplicate pool_id {p.pool_id!r}")
+            seen_pools.add(p.pool_id)
             if p.token0 not in self.tokens or p.token1 not in self.tokens:
                 raise ValueError(f"v3_pool {p.pool_id!r} references unknown token")
         for p in self.curve_pools:
+            if p.pool_id in seen_pools:
+                raise ValueError(f"duplicate pool_id {p.pool_id!r}")
+            seen_pools.add(p.pool_id)
             if any(tok not in self.tokens for tok in p.tokens):
                 raise ValueError(f"curve_pool {p.pool_id!r} references unknown token")
         return self

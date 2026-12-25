@@ -181,7 +181,7 @@ export default function App() {
                 <span>
                   {testnet.deployed
                     ? `Testnet NetUID ${testnet.netuid}`
-                    : `Testnet Funded (τ2.0) · Window Blk 8,731,319`}
+                    : `Testnet pre-flight · NetUID 776`}
                 </span>
                 {!testnet.deployed && (
                   <button
@@ -326,7 +326,7 @@ export default function App() {
                             <li className="defense-item sybil">
                               <span className="mono">Sybil cluster (k={sybilRows[0].cluster_size})</span>
                               <span className="mono" style={{ color: "var(--accent-gold)" }}>
-                                cluster-cap · {sybilRows[0].sybil_penalty.toFixed(3)}x (1/k^1.5 tie-split)
+                                cluster-cap · {sybilRows[0].sybil_penalty.toFixed(3)}x (WTA route rep / 1/g^1.5)
                               </span>
                             </li>
                           )}
@@ -343,7 +343,7 @@ export default function App() {
                     Miner Weights &amp; Verification Leaderboard
                   </h2>
                   <span className="panel-meta">
-                    EMA α=0.25 · slash=-35% · Cluster-cap + 1/k^1.5 tie-split
+                    EMA α=0.25 · slash=-35% · WTA routing cap + 1/g^1.5 distinct-routing tie
                   </span>
                 </div>
                 {board.length === 0 ? (

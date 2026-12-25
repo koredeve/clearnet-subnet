@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import hashlib
 import json
 from pathlib import Path
 from typing import Callable
@@ -14,6 +15,8 @@ from clearnet.engine.verifier import USDC_MICRO, verify_plan
 from .canonical import (
     amm_leg_jaccard,
     amm_pair_vector,
+    economic_flow_vector,
+    fill_surplus_vector,
     fingerprint_plan,
     intent_fill_overlap,
     outcome_l1_distance,
@@ -76,11 +79,14 @@ class IncentiveMechanism:
       BaselineGreedySolver (single-hop sequential greedy) to earn positive score.
     - Commit-reveal enforcement: missing commit, tampered reveal, invalid signature,
       or timeout triggers immediate slash (0 round score + multiplicative EMA decay).
-    - Winner-take-all Sybil clustering cap: near-duplicate plans are merged into one
-      cluster and only the best deterministic representative earns the cluster's score
-      (equal to that representative's own score). Additional copies receive zero, so
-      splitting a plan across k UIDs can never amplify its total weight and can never
-      dilute an honest representative (the cluster total is capped at max member score).
+    - Broad Sybil clustering + winner-take-all cluster cap: near-equivalent plans
+      (including chunking / pool-split variants) are merged into one cluster. Members
+      sharing the same pool-agnostic AMM routing flow form one routing group (exact
+      copies or redistributed fills); only its best member can score and all other
+      group members receive 0. Distinct top-quality routing groups within 1% of the
+      best cluster economics share the cap via 1 / g^sybil_exponent (g = number of top
+      routing groups), so genuinely distinct near-equivalent routings are not falsely
+      zeroed while total cluster weight cannot exceed the best member's score.
     - Latency taper: full multiplier up to target_latency_ms, linear taper to 0.5 at commit_sla_ms.
     - Rolling EMA with multiplicative slash: rewards sustained surplus and rapidly zeroes cheaters.
     """
@@ -152,8 +158,11 @@ class IncentiveMechanism:
         details: list[MinerScoreDetail] = []
         valid_indices: list[int] = []
         amm_pair_vecs: dict[int, dict[str, int]] = {}
+        fill_vecs: dict[int, dict[str, int]] = {}
+        economic_flow_vecs: dict[int, dict[str, int]] = {}
         plans_by_idx: dict[int, ExecutionPlan] = {}
         coldkeys_by_idx: dict[int, str] = {}
+        tie_break_by_idx: dict[int, str] = {}
 
         # Pass 1: hotkey-rotation EMA reset, SLA, commit-reveal, and deterministic plan verification
         for sub in submissions:
@@ -275,8 +284,13 @@ class IncentiveMechanism:
                 idx_pos = len(details)
                 valid_indices.append(idx_pos)
                 amm_pair_vecs[idx_pos] = amm_pair_vector(problem, sub.reveal_plan)
+                fill_vecs[idx_pos] = fill_surplus_vector(problem, sub.reveal_plan)
+                economic_flow_vecs[idx_pos] = economic_flow_vector(problem, sub.reveal_plan)
                 plans_by_idx[idx_pos] = sub.reveal_plan
                 coldkeys_by_idx[idx_pos] = sub.coldkey
+                tie_break_by_idx[idx_pos] = hashlib.sha256(
+                    f"{problem.round_id}|{problem.seed}|{sub.hotkey}|{sub.commit_hash}|{sub.uid}".encode("utf-8")
+                ).hexdigest()
 
             details.append(
                 MinerScoreDetail(
@@ -299,11 +313,17 @@ class IncentiveMechanism:
                 )
             )
 
-        # Pass 2: Connected-component Sybil clustering (structural plan/flow equivalence only,
-        # never merging distinct multi-chunk solvers) + UID-symmetric cluster-cap allocation.
-        # - Inferior near-clones (within a cluster with a strict >=0.1% quality leader) get 0.
-        # - Exact / within-0.1% tied clones split symmetrically via 1 / m^sybil_exponent so
-        #   lower-UID copies can never hijack higher-UID honest solvers AND cloning shrinks sum.
+        # Pass 2: Connected-component Sybil clustering over near-equivalent economic
+        # outcomes, followed by a winner-take-all cluster cap:
+        #   * Members sharing the same pool-agnostic AMM routing flow form one routing
+        #     group (e.g. exact copies or CoW-surplus redistribution of the same route).
+        #     Only the best member of a routing group can represent it; all other members
+        #     receive 0, so copies and fill-redistribution variants cannot dilute or farm.
+        #   * Distinct top-quality routing groups within 1% of the cluster's best economic
+        #     score share the cluster cap via 1 / g^sybil_exponent (g = number of top
+        #     routing groups). This keeps genuinely distinct near-equivalent routings
+        #     (e.g. different chunkings) scoring while total cluster weight cannot exceed
+        #     a single best member.
         parent = {idx: idx for idx in valid_indices}
 
         def find(x: int) -> int:
@@ -319,22 +339,41 @@ class IncentiveMechanism:
 
         for pos_i in range(len(valid_indices)):
             idx_a = valid_indices[pos_i]
-            fp_a = details[idx_a].cluster_fingerprint
-            vec_a = amm_pair_vecs[idx_a]
-            cow_a = details[idx_a].cow_volume_usdc
+            d_a = details[idx_a]
+            fp_a = d_a.cluster_fingerprint
+            cow_a = d_a.cow_volume_usdc
             for pos_j in range(pos_i + 1, len(valid_indices)):
                 idx_b = valid_indices[pos_j]
-                fp_b = details[idx_b].cluster_fingerprint
-                cow_b = details[idx_b].cow_volume_usdc
+                d_b = details[idx_b]
+                fp_b = d_b.cluster_fingerprint
+                cow_b = d_b.cow_volume_usdc
                 hi_cow = max(cow_a, cow_b)
                 same_cow_regime = (hi_cow == 0.0) or (abs(cow_a - cow_b) / hi_cow <= 0.10)
+                same_total_outcome = (
+                    abs(d_a.excess_surplus_usdc - d_b.excess_surplus_usdc)
+                    <= 0.005 * max(d_a.excess_surplus_usdc, d_b.excess_surplus_usdc, 1e-9)
+                    and (hi_cow == 0.0 or abs(cow_a - cow_b) <= 0.01 * hi_cow)
+                    and abs(d_a.amm_volume_usdc - d_b.amm_volume_usdc)
+                    <= 0.01 * max(d_a.amm_volume_usdc, d_b.amm_volume_usdc, 1e-9)
+                )
+                fill_surplus_l1 = outcome_l1_distance(fill_vecs[idx_a], fill_vecs[idx_b])
                 hop_agnostic_match = same_cow_regime and (
-                    intent_fill_overlap(plans_by_idx[idx_a], plans_by_idx[idx_b], tol=0.0) >= 0.60
+                    fill_surplus_l1 <= 0.05
+                    or intent_fill_overlap(plans_by_idx[idx_a], plans_by_idx[idx_b], tol=0.001) >= 0.75
+                    or intent_fill_overlap(plans_by_idx[idx_a], plans_by_idx[idx_b], tol=0.0) >= 0.60
                     or amm_leg_jaccard(plans_by_idx[idx_a], plans_by_idx[idx_b]) >= 0.60
+                )
+                economic_flow_l1 = outcome_l1_distance(
+                    economic_flow_vecs[idx_a], economic_flow_vecs[idx_b]
+                )
+                amm_pair_l1 = outcome_l1_distance(
+                    amm_pair_vecs[idx_a], amm_pair_vecs[idx_b]
                 )
                 if (
                     fp_a == fp_b
-                    or outcome_l1_distance(vec_a, amm_pair_vecs[idx_b]) <= 0.002
+                    or same_total_outcome
+                    or economic_flow_l1 <= 0.025
+                    or amm_pair_l1 <= 0.002
                     or hop_agnostic_match
                 ):
                     union(idx_a, idx_b)
@@ -346,19 +385,21 @@ class IncentiveMechanism:
         best_excess = max((details[idx].excess_surplus_usdc for idx in valid_indices), default=0.0)
         total_it = max(1, len(problem.intents))
 
+        economic_scores: dict[int, float] = {}
         base_scores: dict[int, float] = {}
         for idx in valid_indices:
             d = details[idx]
             completeness = min(1.0, d.filled_intents / total_it)
             quality_mult = (d.excess_surplus_usdc / best_excess) ** 6 if best_excess > 0 else 1.0
             d.quality_multiplier = quality_mult
-            base_scores[idx] = (
+            economic_scores[idx] = (
                 d.excess_surplus_usdc
-                * d.latency_multiplier
                 * (completeness**2)
                 * quality_mult
             )
+            base_scores[idx] = economic_scores[idx] * d.latency_multiplier
 
+        top_economic_tol = 0.01
         for members in clusters.values():
             k = len(members)
             if k == 1:
@@ -368,32 +409,52 @@ class IncentiveMechanism:
                 details[idx].raw_score = base_scores[idx]
                 continue
 
-            max_base = max(base_scores[i] for i in members)
-            top_members = [i for i in members if base_scores[i] >= max_base * 0.999]
-            if len(top_members) == 1:
-                rep = top_members[0]
-                for idx in members:
-                    details[idx].cluster_size = k
-                    if idx == rep:
-                        details[idx].sybil_penalty = 1.0
-                        details[idx].raw_score = base_scores[idx]
-                    else:
-                        details[idx].sybil_penalty = 0.0
-                        details[idx].raw_score = 0.0
-                        details[idx].reason = "sybil_cluster_inferior_clone"
+            # Routing groups: identical pool-agnostic AMM pair flow is one economic
+            # route. Only its best representative may earn the cluster cap.
+            routing_members: dict[str, list[int]] = defaultdict(list)
+            for idx in members:
+                routing_key = json.dumps(
+                    amm_pair_vecs[idx],
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+                routing_members[routing_key].append(idx)
+
+            max_econ = max(economic_scores[i] for i in members)
+            reps: list[int] = []
+            for idxs in routing_members.values():
+                group_best_econ = max(economic_scores[i] for i in idxs)
+                if group_best_econ >= max_econ * (1.0 - top_economic_tol):
+                    # Winner-take-all inside a routing group: best base score
+                    # (quality/economics then latency taper); deterministic tie-break.
+                    rep = max(
+                        idxs,
+                        key=lambda i: (
+                            base_scores[i],
+                            -details[i].commit_latency_ms,
+                            tie_break_by_idx.get(i, ""),
+                            -details[i].uid,
+                        ),
+                    )
+                    reps.append(rep)
+
+            for idx in members:
+                details[idx].cluster_size = k
+                details[idx].sybil_penalty = 0.0
+                details[idx].raw_score = 0.0
+                details[idx].reason = "sybil_cluster_inferior_clone"
+
+            if len(reps) == 1:
+                rep = reps[0]
+                details[rep].sybil_penalty = 1.0
+                details[rep].raw_score = base_scores[rep]
+                details[rep].reason = "ok"
             else:
-                m_tied = len(top_members)
-                tie_penalty = 1.0 / (m_tied**self.sybil_exponent)
-                top_set = set(top_members)
-                for idx in members:
-                    details[idx].cluster_size = k
-                    if idx in top_set:
-                        details[idx].sybil_penalty = tie_penalty
-                        details[idx].raw_score = base_scores[idx] * tie_penalty
-                    else:
-                        details[idx].sybil_penalty = 0.0
-                        details[idx].raw_score = 0.0
-                        details[idx].reason = "sybil_cluster_inferior_clone"
+                tie_penalty = 1.0 / (len(reps) ** self.sybil_exponent)
+                for rep in reps:
+                    details[rep].sybil_penalty = tie_penalty
+                    details[rep].raw_score = base_scores[rep] * tie_penalty
+                    details[rep].reason = "ok"
 
         # Per-coldkey hard cap: at most one scoring UID per coldkey (highest raw_score wins)
         by_coldkey: dict[str, list[int]] = defaultdict(list)

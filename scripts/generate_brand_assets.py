@@ -127,7 +127,7 @@ def build_banner(out: Path) -> None:
     stats = [
         ("+$6,892", "AVG EXCESS SURPLUS", GOLD),
         ("3 / 3", "ATTACKERS SLASHED", CRIMSON),
-        ("1 / k^1.5", "SYBIL COPY PENALTY", TEAL),
+        ("WTA CAP", "SYBIL ROUTE CAP", TEAL),
     ]
     for i, (val, lbl, col) in enumerate(stats):
         x0 = 100 + i * 275

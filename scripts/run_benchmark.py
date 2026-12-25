@@ -64,9 +64,9 @@ async def main() -> None:
         _make_ep(3, "attack_conservation", ConservationCheaterSolver(cow)),
         _make_ep(4, "attack_double_spend", DoubleSpendPoolSolver()),
         _make_ep(5, "attack_tamper_reveal", TamperedRevealSolver(cow)),
-        _make_ep(6, "sybil_cow_copy_a", SybilCopierSolver(split)),
-        _make_ep(7, "sybil_cow_copy_b", SybilCopierSolver(split)),
-        _make_ep(8, "sybil_cow_copy_c", SybilCopierSolver(split)),
+        _make_ep(6, "sybil_split_copy_a", SybilCopierSolver(split)),
+        _make_ep(7, "sybil_split_copy_b", SybilCopierSolver(split)),
+        _make_ep(8, "sybil_split_copy_c", SybilCopierSolver(split)),
     ]
 
     mech = IncentiveMechanism(
@@ -124,6 +124,16 @@ async def main() -> None:
         fw = final_weights.get(u, 0.0)
         print(
             f"| {u} | `{m.name}` | {v}/{s} | ${avg_ex:,.2f} | ${avg_c:,.0f} | {avg_l:.1f} ms | **{fw:.4f}** |"
+        )
+
+    clustered_uids = sorted(
+        {d.uid for r in results for d in r.scoring.details if d.cluster_size > 1}
+    )
+    if clustered_uids:
+        agg = sum(final_weights.get(u, 0.0) for u in clustered_uids)
+        print(
+            f"Clustered UIDs {clustered_uids} aggregate EMA weight: {agg:.6f} "
+            "(per-round cap: at most one representative per routing group)"
         )
 
     uids_u16, w_u16 = mech.u16_weights()

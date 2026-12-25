@@ -106,7 +106,13 @@ def _replay_detour_variant(prob: BatchProblem, base_plan: ExecutionPlan, detour_
     )
 
 
-def _sub(uid: int, round_id: str, plan: ExecutionPlan, coldkey: str = "") -> MinerSubmission:
+def _sub(
+    uid: int,
+    round_id: str,
+    plan: ExecutionPlan,
+    coldkey: str = "",
+    commit_latency_ms: float = 150.0,
+) -> MinerSubmission:
     hk = create_ephemeral_keypair().ss58_address
     salt = f"s_{uid}"
     ch = compute_commitment(canonicalize_plan(plan), salt, hk, round_id)
@@ -115,7 +121,7 @@ def _sub(uid: int, round_id: str, plan: ExecutionPlan, coldkey: str = "") -> Min
         hotkey=hk,
         coldkey=coldkey,
         commit_hash=ch,
-        commit_latency_ms=150.0,
+        commit_latency_ms=commit_latency_ms,
         reveal_plan=plan,
         reveal_salt=salt,
         reveal_latency_ms=100.0,
@@ -194,6 +200,9 @@ def test_sybil_cow_surplus_redistribution_defeated():
     res = mech.score_round(prob, subs)
     cluster_weight = sum(res.weights[i] for i in (0, 1, 2, 3, 4))
     assert cluster_weight <= solo_res.weights[0] + 1e-12
+    assert res.weights[0] == pytest.approx(solo_res.weights[0], rel=1e-12)
+    assert res.weights[9] == pytest.approx(solo_res.weights[9], rel=1e-12)
+    assert all(res.weights[i] == 0.0 for i in (1, 2, 3, 4))
     assert all(d.cluster_size == 5 for d in res.details if d.uid in (0, 1, 2, 3, 4))
 
 
@@ -226,16 +235,20 @@ def test_sybil_copies_cannot_grief_or_dilute_honest_against_third_party():
     assert det_res.weights[11] == pytest.approx(clean.weights[11], rel=1e-12)
     assert all(det_res.weights[u] == 0.0 for u in (1, 2, 3))
 
-    # Even for exact copies at lower UIDs 1..3, honest UID 10 is NEVER zeroed and tie sum shrinks.
+    # Exact copies at lower UIDs 1..3 that commit later must not dilute honest UID 10:
+    # the earliest committer (UID 10) keeps the full WTA cluster score, copies get zero.
     mech_tie = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
-    tie_subs = [_sub(i, prob.round_id, honest, coldkey=f"ck_tie_{i}") for i in (1, 2, 3)] + [
-        _sub(10, prob.round_id, honest, coldkey="ck_honest"),
-        _sub(11, prob.round_id, independent, coldkey="ck_independent"),
+    tie_subs = [
+        _sub(i, prob.round_id, honest, coldkey=f"ck_tie_{i}", commit_latency_ms=300 + i)
+        for i in (1, 2, 3)
+    ] + [
+        _sub(10, prob.round_id, honest, coldkey="ck_honest", commit_latency_ms=100),
+        _sub(11, prob.round_id, independent, coldkey="ck_independent", commit_latency_ms=150),
     ]
     tie_res = mech_tie.score_round(prob, tie_subs)
-    assert tie_res.weights[10] > 0.0
-    assert tie_res.weights[10] == pytest.approx(tie_res.weights[1], rel=1e-12)
-    assert sum(tie_res.weights[u] for u in (1, 2, 3, 10)) < clean.weights[10]
+    assert tie_res.weights[10] == pytest.approx(clean.weights[10], rel=1e-12)
+    assert tie_res.weights[11] == pytest.approx(clean.weights[11], rel=1e-12)
+    assert all(tie_res.weights[u] == 0.0 for u in (1, 2, 3))
 
 
 def test_exact_copy_sybil_cluster_cannot_outvote_honest():
@@ -251,13 +264,15 @@ def test_exact_copy_sybil_cluster_cannot_outvote_honest():
     )
 
     mech = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
-    subs = [_sub(0, prob.round_id, cow, coldkey="ck_cow")] + [
-        _sub(idx, prob.round_id, split, coldkey=f"ck_copy_{idx}") for idx in range(1, 5)
+    subs = [_sub(0, prob.round_id, cow, coldkey="ck_cow", commit_latency_ms=100)] + [
+        _sub(idx, prob.round_id, split, coldkey=f"ck_copy_{idx}", commit_latency_ms=200 + idx)
+        for idx in range(1, 5)
     ]
     res = mech.score_round(prob, subs)
-    assert res.weights[0] > solo.weights[0]
-    assert sum(res.weights[i] for i in range(1, 5)) < solo.weights[1]
+    assert res.weights[0] == pytest.approx(solo.weights[0], rel=1e-12)
+    assert sum(res.weights[i] for i in range(1, 5)) == pytest.approx(solo.weights[1], rel=1e-12)
     assert all(d.cluster_size == 4 for d in res.details[1:])
+    assert sum(1 for d in res.details[1:] if d.raw_score > 0.0) == 1
 
 
 def test_sybil_token_pair_rerouting_defeated():

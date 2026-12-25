@@ -82,7 +82,7 @@ async def test_e2e_15_round_redteam_tournament():
 
 
 @pytest.mark.asyncio
-async def test_e2e_sybil_total_weight_strictly_lower_than_unique():
+async def test_e2e_sybil_total_weight_capped_at_unique():
     """Compare unique MultiPoolSplitSolver vs 3 Sybil copies against Cow: copies never amplify share."""
     cow = CowRingHybridSolver()
     split = MultiPoolSplitSolver()
@@ -107,7 +107,10 @@ async def test_e2e_sybil_total_weight_strictly_lower_than_unique():
     r_sybil = await v_sybil.run_tournament(num_rounds=8, base_seed=9900)
     sybil_total_share = sum(r_sybil[-1].scoring.weights[u] for u in (2, 3, 4))
 
-    # Symmetric tie-splitting shrinks identical Sybil clones strictly below solo weight.
-    assert sybil_total_share < solo_split_share, (
-        f"Sybil splitting must strictly reduce coalition share: {sybil_total_share:.4f} vs {solo_split_share:.4f}"
-    )
+    # Winner-take-all cluster cap: aggregate coalition score equals at most one solo
+    # split solver (never amplified by running 3 copies). In each round at most one
+    # cluster member can receive positive raw score.
+    assert sybil_total_share == pytest.approx(solo_split_share, rel=1e-9)
+    last = r_sybil[-1].scoring
+    positive_sybil = [d.uid for d in last.details if d.uid in (2, 3, 4) and d.raw_score > 0.0]
+    assert len(positive_sybil) <= 1

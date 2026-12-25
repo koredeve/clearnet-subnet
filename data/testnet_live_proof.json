@@ -3,8 +3,9 @@
   "network": "test",
   "netuid": 776,
   "round_id": "sn776_blk8735670",
-  "epoch_block": 8735240,
-  "baseline_surplus_usdc": 18754.41146,
+  "epoch_block": 8735670,
+  "seed": 5478458219656496813,
+  "baseline_surplus_usdc": 20706.704499,
   "metagraph_neurons": [
     {
       "uid": 0,
@@ -58,17 +59,82 @@
     "block_number": 8735674,
     "detail": "planned=Plan msg=Success"
   },
-  "reveal_verification": {
-    "verified_at_utc": "2026-12-25T04:01:55.506067+00:00",
-    "block": 8735590,
-    "timelocked_commits_remaining": 0,
-    "applied_weights": {
-      "0": {
-        "0": 0.5068523875079274,
-        "1": 0.49314761249207256
+  "round_scoring": {
+    "round_id": "sn776_blk8735670",
+    "baseline_surplus_usdc": 20706.704499,
+    "baseline_net_surplus_micro": 20706704499,
+    "details": [
+      {
+        "uid": 1,
+        "hotkey": "5D59Ze1nRrz4K5uxoj9f5gf8DeZoeVFUZ5HULrPYEYdiTk1b",
+        "coldkey": "5FsPkKZpiXR2yKCT3FtTNAuGR8L7x8qy7YidpFVJtdmBGESy",
+        "valid": true,
+        "slashed": false,
+        "reason": "ok",
+        "gross_surplus_usdc": 31219.276125,
+        "gas_cost_usdc": 56.4,
+        "net_surplus_usdc": 31162.876125,
+        "excess_surplus_usdc": 10456.171626,
+        "cow_volume_usdc": 28636.436582,
+        "amm_volume_usdc": 495731.313569,
+        "filled_intents": 10,
+        "commit_latency_ms": 416.086,
+        "latency_multiplier": 1.0,
+        "quality_multiplier": 1.0,
+        "cluster_fingerprint": "0eb50b4261a029b2d3772461",
+        "cluster_size": 1,
+        "sybil_penalty": 1.0,
+        "raw_score": 10456.171626,
+        "round_norm_score": 0.5153729788785107,
+        "ema_score": 0.1288432447196277
+      },
+      {
+        "uid": 2,
+        "hotkey": "5FKhKrNvGnJrLLgCDhz8c5tLPdcoW8beoVF3ntFjx715gTD4",
+        "coldkey": "5GipEbegmq9Fgr6owWT5KdMGPWWjSiaBXfhGCyYCWjjY4orQ",
+        "valid": true,
+        "slashed": false,
+        "reason": "ok",
+        "gross_surplus_usdc": 31156.096823,
+        "gas_cost_usdc": 84.7,
+        "net_surplus_usdc": 31071.396823,
+        "excess_surplus_usdc": 10364.692324,
+        "cow_volume_usdc": 0.0,
+        "amm_volume_usdc": 757443.578222,
+        "filled_intents": 10,
+        "commit_latency_ms": 161.485,
+        "latency_multiplier": 1.0,
+        "quality_multiplier": 0.948641826237453,
+        "cluster_fingerprint": "733d54dba8368c15cd53cfc5",
+        "cluster_size": 1,
+        "sybil_penalty": 1.0,
+        "raw_score": 9832.38065462867,
+        "round_norm_score": 0.48462702112148937,
+        "ema_score": 0.12115675528037234
       }
+    ],
+    "weights": {
+      "1": 0.5153729788785107,
+      "2": 0.48462702112148937
+    }
+  },
+  "chain_verification": {
+    "checked_at_utc": "2026-12-25T05:15:34.369416+00:00",
+    "network": "test",
+    "netuid": 776,
+    "block": 8735958,
+    "status": "applied",
+    "applied_weights": {
+      "1": 0.5153743315508021,
+      "2": 0.48462566844919786
     },
-    "detail": "Auto-revealed after 2026-12-25T04:01:03Z; verified via subtensor.read('weights', netuid=776) and timelocked_weight_commits empty."
+    "expected_weights": {
+      "1": 0.5153729788785107,
+      "2": 0.48462702112148937
+    },
+    "applied_matches_proof_weights": true,
+    "pending_commits": [],
+    "target_commit_found_pending": false
   },
   "source": "live_http_commit_reveal_round_on_netuid_776",
   "previous_applied_weights_8735244": {

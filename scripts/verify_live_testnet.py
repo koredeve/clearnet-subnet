@@ -1,12 +1,20 @@
-"""Run a live 1-round ClearNet scoring cycle against registered Testnet neurons and submit SetWeights."""
+"""Verify ClearNet Testnet proof artifacts against epoch reconstruction and on-chain state.
+
+This script is read-only: it never creates synthetic miner submissions, never signs or
+submits extrinsics, and never rewrites proof artifacts. It checks that the recorded
+live HTTP round is reproducible from its public seed and canonical epoch prices, then
+(unless --offline) queries Subtensor to report whether the recorded SetWeights commit
+is still pending, has been revealed/applied, or is stale.
+"""
 
 from __future__ import annotations
 
+import argparse
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+from typing import Any
 import sys
-import time
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
@@ -14,95 +22,188 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from clearnet.chain.subtensor import ChainClient
-from clearnet.engine.generator import fetch_live_spot_prices, generate_batch
-from clearnet.scoring.canonical import canonicalize_plan, compute_commitment
-from clearnet.scoring.mechanism import IncentiveMechanism, MinerSubmission
+from clearnet.engine.generator import canonical_epoch_prices, generate_batch
+from clearnet.engine.verifier import verify_plan
 from clearnet.solvers.baseline import BaselineGreedySolver
-from clearnet.solvers.cow_hybrid_solver import CowRingHybridSolver
-from clearnet.solvers.split_solver import MultiPoolSplitSolver
+
+HTTP_PROOF_PATH = ROOT / "data" / "testnet_live_http_proof.json"
+COMBINED_PROOF_PATH = ROOT / "data" / "testnet_live_proof.json"
+
+
+def _flatten_weights(raw: Any) -> dict[int, float]:
+    """Normalize Subtensor weights response `{netuid: {uid: weight}}` to `{uid: weight}`."""
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    if all(str(k).lstrip("-").isdigit() for k in raw.keys()):
+        first = next(iter(raw.values()))
+        if isinstance(first, dict):
+            return {int(uid): float(w) for uid, w in first.items()}
+        return {int(uid): float(w) for uid, w in raw.items() if isinstance(w, (int, float))}
+    return {}
+
+
+def _weights_match(applied: dict[int, float], expected: dict[int, float], tol: float = 1e-5) -> bool:
+    if not applied:
+        return False
+    keys = set(applied) | set(int(k) for k in expected)
+    for uid in keys:
+        if abs(applied.get(uid, 0.0) - expected.get(int(uid), 0.0)) > tol:
+            return False
+    return True
+
+
+def verify_http_proof_shape(proof: dict[str, Any]) -> dict[str, Any]:
+    """Validate internal consistency of the recorded live HTTP -> SetWeights artifact."""
+    rh = proof["live_http_round"]
+    scoring = rh["scoring"]
+    round_id = str(rh["round_id"])
+    seed = int(rh["seed"])
+    block_ref = int(round_id.rsplit("blk", 1)[-1]) if "blk" in round_id else 0
+
+    problem = generate_batch(
+        round_id=round_id,
+        seed=seed,
+        live_prices=canonical_epoch_prices(seed),
+        block_ref=block_ref,
+    )
+    baseline_plan = BaselineGreedySolver().solve(problem)
+    baseline_ver = verify_plan(problem, baseline_plan)
+    recomputed_baseline = baseline_ver.net_surplus_usdc / 1_000_000
+
+    recorded_baseline = float(rh["baseline_surplus_usdc"])
+    if abs(recomputed_baseline - recorded_baseline) > 1e-4:
+        raise AssertionError(
+            f"baseline mismatch: recorded={recorded_baseline} recomputed={recomputed_baseline}"
+        )
+    if abs(float(scoring["baseline_surplus_usdc"]) - recorded_baseline) > 1e-4:
+        raise AssertionError("scoring baseline differs from live_http_round baseline")
+
+    details = scoring["details"]
+    weights = {int(k): float(v) for k, v in scoring["weights"].items()}
+    if not details:
+        raise AssertionError("no miner score details recorded")
+    if not weights:
+        raise AssertionError("no weights recorded")
+    if abs(sum(weights.values()) - 1.0) > 1e-6:
+        raise AssertionError(f"weights do not sum to 1.0: {sum(weights.values())}")
+    if any(not bool(d.get("valid")) for d in details):
+        raise AssertionError("recorded live HTTP round contains an invalid submission")
+    if all(float(d.get("raw_score", 0.0)) <= 0.0 for d in details):
+        raise AssertionError("recorded live HTTP round has no positive raw score")
+
+    submit = rh["chain_submit"]
+    submit_uids = [int(u) for u in submit["uids"]]
+    submit_weights = [float(w) for w in submit["weights"]]
+    if submit_uids != sorted(weights):
+        raise AssertionError(f"submitted uids {submit_uids} != scored uids {sorted(weights)}")
+    for uid, w in zip(submit_uids, submit_weights):
+        if abs(w - weights[uid]) > 1e-9:
+            raise AssertionError(f"submitted weight for uid {uid} differs from scoring")
+    if not submit.get("submitted") or submit.get("dry_run"):
+        raise AssertionError("chain_submit is not a live submitted extrinsic")
+
+    return {
+        "round_id": round_id,
+        "seed": seed,
+        "block_ref": block_ref,
+        "num_intents": len(problem.intents),
+        "recorded_baseline_usdc": recorded_baseline,
+        "recomputed_baseline_usdc": recomputed_baseline,
+        "weights": {str(k): v for k, v in sorted(weights.items())},
+        "extrinsic_id": submit.get("extrinsic_id"),
+        "submit_block": submit.get("block_number"),
+    }
+
+
+def verify_chain_state(
+    proof: dict[str, Any],
+    network: str | None = None,
+    netuid: int | None = None,
+) -> dict[str, Any]:
+    """Read-only chain check for whether the recorded commit is pending, applied, or stale."""
+    import bittensor as bt
+
+    submit = proof["live_http_round"]["chain_submit"]
+    expected_weights = {int(k): float(v) for k, v in proof["live_http_round"]["scoring"]["weights"].items()}
+    network = network or str(proof.get("network", "test"))
+    netuid = int(netuid if netuid is not None else proof["netuid"])
+
+    subtensor = bt.Subtensor(network=network)
+    checked_block = int(subtensor.block)
+    applied_raw = subtensor.read("weights", netuid=netuid)
+    applied = _flatten_weights(applied_raw)
+    commits_raw = subtensor.read("timelocked_weight_commits", netuid=netuid) or {}
+
+    commit_block = submit.get("block_number")
+    validator_hotkey = ""
+    for n in proof.get("metagraph_neurons", []):
+        if int(n.get("uid", -1)) == 0:
+            validator_hotkey = str(n.get("hotkey", ""))
+            break
+    pending_commits: list[dict[str, Any]] = []
+    target_commit_found = False
+    for uid_key, commits in (commits_raw.items() if isinstance(commits_raw, dict) else []):
+        for c in commits or []:
+            if not isinstance(c, dict):
+                continue
+            reveals_at = c.get("reveals_at")
+            rec = {
+                "uid": int(c.get("uid", uid_key)),
+                "hotkey": c.get("hotkey"),
+                "commit_block": c.get("commit_block"),
+                "reveals_at": reveals_at.isoformat() if hasattr(reveals_at, "isoformat") else str(reveals_at),
+            }
+            pending_commits.append(rec)
+            matches_block = (
+                commit_block is not None
+                and int(c.get("commit_block", -1)) in (int(commit_block), int(commit_block) + 1)
+            )
+            matches_hotkey = bool(validator_hotkey) and c.get("hotkey") == validator_hotkey
+            if matches_block or matches_hotkey:
+                target_commit_found = True
+
+    applied_matches = _weights_match(applied, expected_weights)
+    if applied_matches and not target_commit_found:
+        status = "applied"
+    elif target_commit_found or pending_commits:
+        status = "pending_reveal"
+    elif applied:
+        status = "stale_or_not_yet_applied"
+    else:
+        status = "no_applied_weights"
+
+    return {
+        "checked_at_utc": datetime.now(timezone.utc).isoformat(),
+        "network": network,
+        "netuid": netuid,
+        "block": checked_block,
+        "status": status,
+        "applied_weights": {str(k): v for k, v in sorted(applied.items())},
+        "expected_weights": {str(k): v for k, v in sorted(expected_weights.items())},
+        "applied_matches_proof_weights": applied_matches,
+        "pending_commits": pending_commits,
+        "target_commit_found_pending": target_commit_found,
+    }
 
 
 def main() -> None:
-    deploy_path = ROOT / "data" / "testnet_deployment.json"
-    if not deploy_path.exists():
-        print(f"[ERROR] Missing {deploy_path}")
-        raise SystemExit(1)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--offline", action="store_true", help="Skip Subtensor chain verification")
+    parser.add_argument("--require-applied", action="store_true", help="Exit 1 unless proof weights are applied on-chain")
+    parser.add_argument("--http-proof", type=Path, default=HTTP_PROOF_PATH)
+    args = parser.parse_args()
 
-    deploy = json.loads(deploy_path.read_text(encoding="utf-8"))
-    netuid = deploy.get("netuid")
-    if netuid is None:
-        print("[ERROR] netuid is null in testnet_deployment.json")
-        raise SystemExit(1)
-    netuid = int(netuid)
+    proof = json.loads(args.http_proof.read_text(encoding="utf-8"))
+    summary = verify_http_proof_shape(proof)
+    report: dict[str, Any] = {"artifact": str(args.http_proof.relative_to(ROOT)), "shape_checks": summary}
+    if not args.offline:
+        report["chain_verification"] = verify_chain_state(proof)
 
-    client = ChainClient(
-        network="test",
-        netuid=netuid,
-        wallet_name="clearnet_test_validator",
-        hotkey_name="default",
-        dry_run=False,
-    )
-
-    neurons = client.get_metagraph_neurons()
-    round_id, seed, epoch_blk = client.get_epoch_seed(epoch_length_blocks=10)
-    prices = fetch_live_spot_prices(timeout_s=3.0)
-    problem = generate_batch(round_id=round_id, seed=seed, live_prices=prices, block_ref=epoch_blk)
-
-    solvers = [CowRingHybridSolver(), MultiPoolSplitSolver(), BaselineGreedySolver()]
-    submissions: list[MinerSubmission] = []
-    for idx, neuron in enumerate(neurons):
-        solver = solvers[idx % len(solvers)]
-        t0 = time.perf_counter()
-        plan = solver.solve(problem)
-        lat_ms = (time.perf_counter() - t0) * 1000.0
-        salt = f"live-{round_id}-uid{neuron.uid}"
-        commit_hash = compute_commitment(canonicalize_plan(plan), salt, neuron.hotkey, round_id)
-        submissions.append(
-            MinerSubmission(
-                uid=neuron.uid,
-                hotkey=neuron.hotkey,
-                commit_hash=commit_hash,
-                commit_latency_ms=lat_ms,
-                reveal_plan=plan,
-                reveal_salt=salt,
-                reveal_latency_ms=lat_ms,
-                signature_valid=True,
-            )
-        )
-
-    mech = IncentiveMechanism(
-        baseline_solver_fn=BaselineGreedySolver().solve,
-        alpha=0.25,
-        slash_penalty=0.35,
-        sybil_exponent=1.5,
-    )
-    round_res = mech.score_round(problem, submissions)
-    weights = mech.normalized_weights()
-    if not weights and neurons:
-        weights = {n.uid: 1.0 / len(neurons) for n in neurons}
-
-    submit_res = client.submit_weights(weights, respect_rate_limit=False, raise_on_error=False)
-
-    proof = {
-        "verified_at_utc": datetime.now(timezone.utc).isoformat(),
-        "network": "test",
-        "netuid": netuid,
-        "round_id": round_id,
-        "epoch_block": epoch_blk,
-        "baseline_surplus_usdc": round_res.baseline_surplus_usdc,
-        "metagraph_neurons": [n.model_dump() for n in neurons],
-        "weights_submitted": {str(k): v for k, v in weights.items()},
-        "set_weights_result": submit_res.model_dump(),
-    }
-
-    out_path = ROOT / "data" / "testnet_live_proof.json"
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(proof, indent=2), encoding="utf-8")
-    print(json.dumps(proof, indent=2))
-
-    if not submit_res.submitted:
-        raise SystemExit(1)
+    print(json.dumps(report, indent=2))
+    if args.require_applied:
+        status = report.get("chain_verification", {}).get("status")
+        if status != "applied":
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":
