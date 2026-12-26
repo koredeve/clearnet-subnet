@@ -9,9 +9,16 @@ Built natively on **Bittensor SDK v11 (`11.3.17`)**, **FastAPI**, **React/Vite**
 
 ### Try ClearNet in 30 Seconds
 - **What it does & who it's for:** Every large on-chain swap across fragmented Uniswap V2, concentrated V3 ticks, and Curve pools loses money to slippage and closed solver cartels. ClearNet turns optimal batch-auction clearing into an open Bittensor market where wallets, DEX aggregators, and liquidity routers get deterministically verified, surplus-maximizing execution plans plus atomic EVM settlement calldata.
-- **Open the live app:** [ClearNet Clearing Floor Dashboard](https://clearnet-subnet.vercel.app) — inspect all 20 verified commit-reveal rounds, Coincidence-of-Wants rings, and Red-Team slashes immediately (or run the FastAPI gateway locally in 2 commands below to execute live rounds yourself).
-- **Verify on-chain Testnet proof (`NetUID 776`):** [Subnet Registration `8733479-6`](https://testnet.taostats.io/extrinsic/8733479-6) · [Applied `SetWeights` `8735675-0007`](https://testnet.taostats.io/extrinsic/8735675-0007)
-- **Verify live EVM settlement proof (Arbitrum Sepolia):** [Attested `settleBatch` tx `0x23098e1f…`](https://sepolia.arbiscan.io/tx/0x23098e1f6df32d9e1e045d656cc3dbe7149953a382ab0dbd9b02dc76935b3ea5) · [Settlement contract `0xc6b85C7e…`](https://sepolia.arbiscan.io/address/0xc6b85C7e163409D5148740896c32BBEa6D31B176) · [`data/arbitrum_sepolia_settlement_proof.json`](data/arbitrum_sepolia_settlement_proof.json)
+- **Open the live app (zero setup):** [ClearNet Clearing Floor Dashboard](https://clearnet-subnet.vercel.app) — click **Next Verified Round** to step through all 20 verified commit-reveal rounds, Coincidence-of-Wants rings, Red-Team slashes, and leaderboard changes without installing anything.
+- **Run a live 9-miner round yourself (2 terminals):**
+  ```bash
+  # Terminal 1 — FastAPI gateway executing real sr25519 commit-reveal rounds
+  .venv/bin/uvicorn clearnet.network.gateway:create_gateway_app --factory --port 8080
+  # Terminal 2 — React/Vite dashboard at http://localhost:5173; click "Run Live Clearing Round"
+  cd dashboard && npm install && npm run dev
+  ```
+- **Verify on-chain Testnet proof (`NetUID 776`):** [Subnet Registration `8733479-6`](https://testnet.taostats.io/extrinsic/8733479-6) · [Applied `SetWeights` `8735675-0007`](https://testnet.taostats.io/extrinsic/8735675-0007) · verify locally with `.venv/bin/python scripts/verify_live_testnet.py --require-applied`
+- **Verify live EVM settlement proof (Arbitrum Sepolia):** [Attested `settleBatch` tx `0x23098e1f…`](https://sepolia.arbiscan.io/tx/0x23098e1f6df32d9e1e045d656cc3dbe7149953a382ab0dbd9b02dc76935b3ea5) · [Settlement contract `0xc6b85C7e…`](https://sepolia.arbiscan.io/address/0xc6b85C7e163409D5148740896c32BBEa6D31B176) · [`data/arbitrum_sepolia_settlement_proof.json`](data/arbitrum_sepolia_settlement_proof.json) · verify locally with `.venv/bin/python scripts/verify_arbitrum_settlement_proof.py --offline` (drop `--offline` to re-check RPC receipts and historical balances)
 - **Watch the walkthrough:** [Demo & Pitch Video v3 (`v0.3.0-demo-v3`)](https://github.com/koredeve/clearnet-subnet/releases/tag/v0.3.0-demo-v3)
 
 ### Hackathon Submission Checklist (Track 1 — Build a Subnet)
