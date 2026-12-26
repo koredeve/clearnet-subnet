@@ -11,13 +11,17 @@ import sys
 import pytest
 from eth_utils import keccak, to_checksum_address
 
-from scripts.deploy_settlement import (
+ROOT = Path(__file__).resolve().parent.parent
+# Ensure the repository root is importable when pytest runs as a console script (CI).
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.deploy_settlement import (  # noqa: E402
     build_deployment_plan,
     load_adapter_config,
     normalize_adapter_config,
 )
 
-ROOT = Path(__file__).resolve().parent.parent
 V2_ROUTER = "0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D"
 V2_FACTORY = "0x5C69bEe701ef814a2B6a3EDD4B1652CB9cc5aA6f"
 V3_ROUTER = "0xE592427A0AEce92De3Edee1F18E0157C05861564"
