@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+import json
 from pathlib import Path
 import sys
 import time
@@ -419,3 +420,77 @@ def test_corrupt_nonce_replay_journal_fails_closed(tmp_path: Path):
     bad.write_text("{not valid json", encoding="utf-8")
     with pytest.raises(ValueError, match="invalid nonce replay state file"):
         NonceReplayGuard(state_path=bad)
+
+
+@pytest.mark.asyncio
+async def test_gateway_default_and_override_adapter_addresses_in_bundles(tmp_path: Path):
+    """Configured adapter addresses are used for /v1/solve bundles and can be overridden per /settlement/encode request."""
+    adapters = {
+        "v2": "0x1111111111111111111111111111111111111111",
+        "v3": "0x2222222222222222222222222222222222222222",
+        "curve": "0x3333333333333333333333333333333333333333",
+    }
+    prob = _make_signed_problem("adapter_wiring", seed=404, deadline=2_000_000_000)
+    plan = CowRingHybridSolver(n_chunks=12).solve(prob)
+    app = create_gateway_app(
+        telemetry_path=tmp_path / "rounds.jsonl",
+        deployment_path=tmp_path / "deploy.json",
+        attester_private_key=_TEST_PKS[0],
+        default_adapter_addresses=adapters,
+    )
+    tuple_types = [
+        "bytes32",
+        "(address,address,address,uint256,uint256,uint256,uint256,bool)[]",
+        "bytes[]",
+        "(uint256,uint256,uint256)[]",
+        "(address,bytes32,address,address,uint256,uint256)[]",
+        "bytes",
+    ]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gw") as client:
+        r = await client.post("/v1/solve", json=prob.model_dump())
+        assert r.status_code == 200, r.text
+        bundle = r.json()["settlement_bundle"]
+        assert bundle is not None
+        decoded = abi_decode(tuple_types, bytes.fromhex(bundle["calldata_hex"][2:])[4:])
+        swaps = decoded[4]
+        assert len(swaps) == len(plan.amm_legs)
+        assert plan.amm_legs, "expected AMM legs in test plan"
+        for leg, swap in zip(plan.amm_legs, swaps):
+            assert swap[0].lower() == adapters[leg.pool_type].lower()
+
+        override_v2 = "0x4444444444444444444444444444444444444444"
+        r2 = await client.post(
+            "/v1/settlement/encode",
+            json={
+                "problem": prob.model_dump(),
+                "plan": plan.model_dump(),
+                "adapter_addresses": {"v2": override_v2},
+            },
+        )
+        assert r2.status_code == 200, r2.text
+        decoded2 = abi_decode(tuple_types, bytes.fromhex(r2.json()["calldata_hex"][2:])[4:])
+        for leg, swap in zip(plan.amm_legs, decoded2[4]):
+            expected = override_v2 if leg.pool_type == "v2" else adapters[leg.pool_type]
+            assert swap[0].lower() == expected.lower()
+
+        bad = await client.post(
+            "/v1/settlement/encode",
+            json={
+                "problem": prob.model_dump(),
+                "plan": plan.model_dump(),
+                "adapter_addresses": {"v2": "not-an-address"},
+            },
+        )
+        assert bad.status_code == 422
+
+
+def test_gateway_rejects_invalid_adapter_addresses_env(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("CLEARNET_SETTLEMENT_ADAPTERS_JSON", "{bad")
+    with pytest.raises(ValueError, match="invalid CLEARNET_SETTLEMENT_ADAPTERS_JSON"):
+        create_gateway_app(telemetry_path=tmp_path / "rounds.jsonl")
+
+    monkeypatch.setenv(
+        "CLEARNET_SETTLEMENT_ADAPTERS_JSON", json.dumps({"v2": "not-an-address"})
+    )
+    with pytest.raises(ValueError, match="invalid adapter address"):
+        create_gateway_app(telemetry_path=tmp_path / "rounds.jsonl")

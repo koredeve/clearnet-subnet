@@ -35,8 +35,8 @@ flowchart LR
 
 ---
 
-## Verified 20-Round Tournament Benchmark (Hardened — 74 Pytest + 16 Foundry Tests Passing)
-Run locally via `.venv/bin/python scripts/run_benchmark.py` (live CoinGecko spot prices: `WETH=$1,563.23`, `WBTC=$49,290.00`, `wstETH=$1,957.41`; avg baseline net surplus: **`$20,362.82`**; **`74/74` `pytest` tests + `16/16` `forge test` EVM settlement tests passing**):
+## Verified 20-Round Tournament Benchmark (Hardened — 79 Pytest + 21 Foundry Tests Passing)
+Run locally via `.venv/bin/python scripts/run_benchmark.py` (live CoinGecko spot prices: `WETH=$1,563.23`, `WBTC=$49,290.00`, `wstETH=$1,957.41`; avg baseline net surplus: **`$20,362.82`**; **`79/79` `pytest` tests + `21/21` `forge test` EVM settlement & AMM adapter tests passing**):
 
 | UID | Solver | Valid / Slashed | Avg Excess Surplus | Avg CoW Vol | Avg Latency | Final Weight |
 |---:|---|:---:|---:|---:|---:|---:|
@@ -54,7 +54,7 @@ Run locally via `.venv/bin/python scripts/run_benchmark.py` (live CoinGecko spot
 - UIDs `1, 6, 7, 8` were clustered (`k=4`). Broad connected-component clustering catches exact copies, CoW-surplus redistribution, token-pair detours, and chunking/pool-split hyperparameter variants. Every near-equivalent cluster is governed by **cluster-level winner-take-all**: per round exactly one member — the highest base score (economics/quality × latency), then earliest commit, then deterministic tie-break — scores the full cap (`sybil_penalty=1.0`), and all other members receive `0.0` (`sybil_cluster_inferior_clone`). Submitting distinct routing flows or chunk/pool-split variants cannot create multiple scoring representatives, dilute the winner, or amplify aggregate cluster weight beyond one member. In the recorded 20-round benchmark the split cluster's per-round WTA slots were won by UID `1` (15 rounds), UID `6` (3), UID `7` (2), and UID `8` (0), producing the final EMA distribution `0.3539 + 0.0201 + 0.1034 + 0.0000 = 0.4775`; per-round non-winners are always zero. A faster identical-plan submitter wins the cluster slot normally because it is indistinguishable from an independent solver; later copies receive zero.
 - Per-intent escrow attribution + DFS directed-graph acyclicity blocks both endpoint reversals (`12/12` seeds) and intermediate-token cycles (`WETH->USDC->WBTC->USDC->USDT`), while preserving cross-intent CoW rings.
 - Canonical `problem_hash` binding + TTL-protected LRU caching + `asyncio.to_thread` execution + per-IP rate limiting defend `/v1/commit` and `/v1/solve` against cache poisoning, flood eviction, and event-loop blocking. Miners also support `sr25519` **validator request authentication** (`--require-validator-auth` + metagraph permit allowlist) with an isolated `auth_round_cache` partition so distributed unauthenticated floods cannot evict or `429` real validators. Validator discovery blocks private/loopback/cloud-metadata SSRF IPs and persists EMA state cleanly.
-- **EIP-712 Signed Intents & Attested Atomic EVM Settlement (`contracts/src/ClearNetSettlement.sol`):** Supports typed-data ECDSA intent signatures (`clearnet/settlement/eip712.py`), deadline/nonce validation inside `verify_plan`, an `owner`-appointed `attester` that EIP-712 signs the exact `(roundIdHash, intents, fills, ammSwaps)` batch before `settleBatch` accepts it, a self-funded balance guard so pre-existing/stranded balances cannot be drained, and standard plus no-return (USDT-style) ERC-20 handling. The gateway persists `NonceReplayGuard` state next to telemetry, rejects concurrent/duplicate signed replays, requires `X-API-Key` when configured, and returns `503` from `/v1/settlement/encode` (and signed `/v1/solve`) unless `CLEARNET_SETTLEMENT_ATTESTER_KEY` is configured. `16` Foundry tests verify authorization, batch binding, escrow solvency, no-return tokens, replay/expiry/forgery/slippage/insolvency reverts, and cross-language Python↔Solidity digest/attestation parity. Concrete mainnet Uniswap/Curve adapter contracts and a verified live deployment of the updated contract remain rollout items; test encoding derives deterministic placeholder adapter addresses unless `adapter_addresses` are supplied.
+- **EIP-712 Signed Intents & Attested Atomic EVM Settlement (`contracts/src/ClearNetSettlement.sol`):** Supports typed-data ECDSA intent signatures (`clearnet/settlement/eip712.py`), deadline/nonce validation inside `verify_plan`, an `owner`-appointed `attester` that EIP-712 signs the exact `(roundIdHash, intents, fills, ammSwaps)` batch before `settleBatch` accepts it, a self-funded balance guard so pre-existing/stranded balances cannot be drained, and standard plus no-return (USDT-style) ERC-20 handling. Concrete single-hop [`UniswapV2Adapter`](contracts/src/amm/UniswapV2Adapter.sol), [`UniswapV3Adapter`](contracts/src/amm/UniswapV3Adapter.sol), and [`CurveAdapter`](contracts/src/amm/CurveAdapter.sol) contracts validate owner-registered pool hashes against canonical factory/pool configs and support owner-only `rescueToken`. The gateway persists `NonceReplayGuard` state next to telemetry, rejects concurrent/duplicate signed replays, requires `X-API-Key` when configured, and returns `503` from `/v1/settlement/encode` (and signed `/v1/solve`) unless `CLEARNET_SETTLEMENT_ATTESTER_KEY` is configured. `21` Foundry tests verify authorization, batch binding, escrow solvency, no-return tokens, replay/expiry/forgery/slippage/insolvency reverts, cross-language Python↔Solidity digest/attestation parity, each concrete adapter’s pool registration/guards, and atomic settlement through all three adapters. `scripts/deploy_settlement.py` deploys the settlement contract + adapters and registers pool hashes (dry-run by default; local Anvil broadcast covered by tests). A verified live mainnet/testnet deployment of the updated contract and mainnet pool registry remain rollout items requiring chain/RPC/deployer credentials; when no adapters are configured, encoding derives deterministic placeholder adapter addresses for calldata previews only (configure via `CLEARNET_SETTLEMENT_ADAPTERS_JSON` or per-request `adapter_addresses` before broadcast).
 - **Dual-Validator Consensus Verification:** `.venv/bin/python scripts/verify_dual_validator_consensus.py` verifies two independent validators with distinct `sr25519` hotkeys converge bit-for-bit on `problem_hash`, excess surplus, and `u16` weights while non-allowlisted callers receive `403`. Always-on public cloud hosting, live mainnet DEX state/orderflow, and rotating copied Testnet VM keys remain operational deployment items.
 
 ---
@@ -115,6 +115,27 @@ Open `http://localhost:5173` and click **Run Live Clearing Round** to run an in-
 # Live deployment once owner holds >= 1.5 test TAO
 .venv/bin/python scripts/deploy_testnet.py --execute
 ```
+
+### 5. Deploy EVM Settlement & Concrete AMM Adapters (Foundry)
+```bash
+# 1. Copy and edit pool registrations (router/factory + pool-id -> pair/pool mappings)
+cp config/settlement_adapters.example.json config/settlement_adapters.json
+
+# 2. Dry-run: emits the deployment plan without broadcasting
+PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B scripts/deploy_settlement.py \
+  --attester <ATTESTER_ADDRESS> --config config/settlement_adapters.json
+
+# 3. Broadcast: deploys ClearNetSettlement + UniswapV2/V3/Curve adapters and registers pools
+EVM_RPC_URL=<RPC_URL> EVM_DEPLOYER_PRIVATE_KEY=<DEPLOYER_KEY> \
+  PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B scripts/deploy_settlement.py \
+  --execute --attester <ATTESTER_ADDRESS> --config config/settlement_adapters.json \
+  --output data/settlement_deployment.json
+
+# 4. Point the gateway at the deployed adapters (pool_type -> adapter address)
+export CLEARNET_SETTLEMENT_ADAPTERS_JSON='{"v2":"0x...","v3":"0x...","curve":"0x..."}'
+```
+
+`deploy_settlement.py` refuses to overwrite an existing output record without `--force` and never prints private keys. Contract addresses in `config/settlement_adapters.example.json` are examples only — verify router, factory, and pool addresses for the target chain before broadcasting. A verified live deployment and real attested `settleBatch` transaction require chain, RPC, deployer key, and attester inputs that are intentionally not stored in this repository.
 
 ---
 

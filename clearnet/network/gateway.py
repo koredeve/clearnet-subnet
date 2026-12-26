@@ -11,6 +11,7 @@ from pathlib import Path
 import time
 from typing import Any
 
+from eth_utils import to_checksum_address
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -76,6 +77,25 @@ class SettlementEncodeRequest(BaseModel):
     problem: BatchProblem
     plan: ExecutionPlan
     adapter_addresses: dict[str, str] | None = None
+
+
+def _normalize_adapter_addresses(raw: dict[str, str] | None) -> dict[str, str]:
+    """Validate and checksum pool_type -> adapter address mappings."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("adapter_addresses must be a JSON object of pool_type -> address")
+    out: dict[str, str] = {}
+    for pool_type, address in raw.items():
+        if not isinstance(pool_type, str) or not pool_type.strip():
+            raise ValueError("adapter pool_type must be a non-empty string")
+        if not isinstance(address, str) or not address.strip():
+            raise ValueError(f"adapter address for {pool_type!r} must be a non-empty string")
+        try:
+            out[pool_type.strip().lower()] = to_checksum_address(address.strip())
+        except Exception as exc:
+            raise ValueError(f"invalid adapter address for {pool_type!r}: {address!r}") from exc
+    return out
 
 
 def _read_jsonl(path: Path, limit: int = 50) -> list[dict[str, Any]]:
@@ -202,6 +222,7 @@ def create_gateway_app(
     api_key: str | None = None,
     nonce_guard: NonceReplayGuard | None = None,
     attester_private_key: str | None = None,
+    default_adapter_addresses: dict[str, str] | None = None,
 ) -> FastAPI:
     app = FastAPI(title="ClearNet Consumer Gateway", version="0.2.0")
     install_safe_validation_handler(app)
@@ -226,6 +247,15 @@ def create_gateway_app(
         if attester_private_key is not None
         else (os.environ.get("CLEARNET_SETTLEMENT_ATTESTER_KEY") or None)
     )
+    raw_adapter_config = default_adapter_addresses
+    if raw_adapter_config is None:
+        raw_env_adapters = os.environ.get("CLEARNET_SETTLEMENT_ADAPTERS_JSON")
+        if raw_env_adapters:
+            try:
+                raw_adapter_config = json.loads(raw_env_adapters)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"invalid CLEARNET_SETTLEMENT_ADAPTERS_JSON: {exc}") from exc
+    configured_adapter_addresses = _normalize_adapter_addresses(raw_adapter_config)
     # Persist nonce consumption next to telemetry so replay protection survives restarts.
     replay_guard = nonce_guard or NonceReplayGuard(state_path=t_path.parent / "nonce_replay_guard.json")
 
@@ -339,7 +369,10 @@ def create_gateway_app(
             bundle: SettlementBundle | None = None
             if ver.valid and problem.require_intent_signatures:
                 bundle = encode_settle_batch_calldata(
-                    problem, plan, attester_private_key=configured_attester_key
+                    problem,
+                    plan,
+                    adapter_addresses=configured_adapter_addresses or None,
+                    attester_private_key=configured_attester_key,
                 )
             if ver.valid:
                 replay_guard.commit_reserved(problem, {f.intent_id for f in plan.fills})
@@ -370,10 +403,14 @@ def create_gateway_app(
         if not ver.valid:
             raise HTTPException(status_code=422, detail=f"invalid execution plan: {ver.reason}")
         try:
+            merged_adapters = {
+                **configured_adapter_addresses,
+                **_normalize_adapter_addresses(req.adapter_addresses),
+            }
             return encode_settle_batch_calldata(
                 req.problem,
                 req.plan,
-                adapter_addresses=req.adapter_addresses,
+                adapter_addresses=merged_adapters or None,
                 attester_private_key=configured_attester_key,
             )
         except ValueError as exc:

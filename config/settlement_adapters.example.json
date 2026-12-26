@@ -1,0 +1,19 @@
+{
+  "adapters": {
+    "v2": {
+      "router": "0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D",
+      "factory": "0x5C69bEe701ef814a2B6a3EDD4B1652CB9cc5aA6f",
+      "pools": {}
+    },
+    "v3": {
+      "router": "0xE592427A0AEce92De3Edee1F18E0157C05861564",
+      "factory": "0x1F98431c8aD98523631AE4a59f267346ea31F984",
+      "pools": {}
+    },
+    "curve": {
+      "pools": {
+        "curve_3pool": "0xbEbc44782C7dB0a1A60Cb6fe97d0b483032FF1C7"
+      }
+    }
+  }
+}
