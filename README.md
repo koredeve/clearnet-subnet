@@ -14,6 +14,19 @@ Built natively on **Bittensor SDK v11 (`11.3.17`)**, **FastAPI**, **React/Vite**
 - **Verify live EVM settlement proof (Arbitrum Sepolia):** [Attested `settleBatch` tx `0x23098e1f…`](https://sepolia.arbiscan.io/tx/0x23098e1f6df32d9e1e045d656cc3dbe7149953a382ab0dbd9b02dc76935b3ea5) · [Settlement contract `0xc6b85C7e…`](https://sepolia.arbiscan.io/address/0xc6b85C7e163409D5148740896c32BBEa6D31B176) · [`data/arbitrum_sepolia_settlement_proof.json`](data/arbitrum_sepolia_settlement_proof.json)
 - **Watch the walkthrough:** [Demo & Pitch Video v3 (`v0.3.0-demo-v3`)](https://github.com/koredeve/clearnet-subnet/releases/tag/v0.3.0-demo-v3)
 
+### Hackathon Submission Checklist (Track 1 — Build a Subnet)
+
+| Required deliverable | ClearNet submission evidence |
+|---|---|
+| **Project overview & track** | ClearNet — an open batch-auction clearing market for on-chain swaps across Uniswap V2, Uniswap V3, Curve, and peer-to-peer CoW rings; **Track 1: Build a Subnet**. |
+| **GitHub repo & working prototype** | This public [MIT-licensed](LICENSE) repository, the [live dashboard](https://clearnet-subnet.vercel.app), FastAPI gateway, miners/validators, deterministic verifier, and Foundry settlement contracts. Quickstart below; tests `79/79` pytest + `21/21` Foundry. |
+| **Demo video** | [v3 live walkthrough](https://github.com/koredeve/clearnet-subnet/releases/tag/v0.3.0-demo-v3) and [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md). |
+| **Testnet deployment** | Bittensor Testnet (`test`) **NetUID `776`** — active subnet with 1 validator + 2 miner neurons and on-chain `ServeAxon` announcements; applied `SetWeights` [`8735675-0007`](https://testnet.taostats.io/extrinsic/8735675-0007), verified by `scripts/verify_live_testnet.py --require-applied`. Receipts: [`data/testnet_deployment.json`](data/testnet_deployment.json), [`data/testnet_live_proof.json`](data/testnet_live_proof.json), [`data/testnet_live_http_proof.json`](data/testnet_live_http_proof.json). |
+| **Short pitch** | [`docs/GTM_PITCH.md`](docs/GTM_PITCH.md) — problem, target customers, surplus-share revenue model, Bittensor rationale, and 90-day mainnet roadmap. |
+| **Additional live proof** | Arbitrum Sepolia settlement deployment + real attested `settleBatch` swap: [`docs/SETTLEMENT_PROOF.md`](docs/SETTLEMENT_PROOF.md) and [`data/arbitrum_sepolia_settlement_proof.json`](data/arbitrum_sepolia_settlement_proof.json). |
+
+**Originality / pre-existing project note:** ClearNet is a new project built during the hackathon window (first commit `a2ddb72` on `2026-12-24`); no previously awarded project code is included. License: MIT (`LICENSE`).
+
 ---
 
 ## Live Clearing Floor Preview
