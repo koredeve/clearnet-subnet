@@ -31,6 +31,7 @@ def _make_endpoint(uid: int, name: str, solver) -> MinerEndpoint:
         hotkey=kp.ss58_address,
         name=name,
         base_url=f"http://{name}.local",
+        coldkey=f"ck_{uid}",
         transport=transport,
     )
 

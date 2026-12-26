@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 from pathlib import Path
 import sys
@@ -28,7 +29,10 @@ from clearnet.settlement import (
     DEFAULT_VERIFIER_CONTRACT,
     NonceReplayGuard,
     encode_settle_batch_calldata,
+    recover_address,
+    settlement_approval_digest,
     sign_intent_eip712,
+    sign_settlement_attestation,
 )
 from clearnet.solvers.cow_hybrid_solver import CowRingHybridSolver
 from clearnet.solvers.split_solver import MultiPoolSplitSolver
@@ -114,6 +118,7 @@ async def test_eip712_signed_intent_valid_expired_forged_and_replay(tmp_path: Pa
         telemetry_path=tmp_path / "rounds.jsonl",
         deployment_path=tmp_path / "deploy.json",
         nonce_guard=guard,
+        attester_private_key=_TEST_PKS[0],
     )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gw") as client:
         r1 = await client.post("/v1/solve", json=prob.model_dump())
@@ -122,6 +127,10 @@ async def test_eip712_signed_intent_valid_expired_forged_and_replay(tmp_path: Pa
         assert body["verification"]["valid"] is True
         assert body["settlement_bundle"] is not None
         assert body["settlement_bundle"]["filled_count"] == len(prob.intents)
+        assert body["settlement_bundle"]["attester"] == recover_address(
+            bytes.fromhex(body["settlement_bundle"]["settlement_digest"][2:]),
+            bytes.fromhex(body["settlement_bundle"]["attestation_hex"][2:]),
+        )
         assert body["settlement_bundle"]["calldata_hex"].startswith("0x")
 
         r_replay = await client.post("/v1/solve", json=prob.model_dump())
@@ -134,12 +143,15 @@ async def test_evm_settlement_calldata_encoding_and_gateway_endpoint(tmp_path: P
     """encode_settle_batch_calldata and POST /v1/settlement/encode produce valid ABI-decodable calldata."""
     prob = _make_signed_problem("encode_ok", seed=202, deadline=2_000_000_000)
     plan = CowRingHybridSolver(n_chunks=8).solve(prob)
-    bundle = encode_settle_batch_calldata(prob, plan)
+    with pytest.raises(ValueError, match="attestation required"):
+        encode_settle_batch_calldata(prob, plan)
+    bundle = encode_settle_batch_calldata(prob, plan, attester_private_key=_TEST_PKS[0])
 
     assert bundle.verifying_contract == DEFAULT_VERIFIER_CONTRACT
     assert bundle.round_id_hash == "0x" + keccak(text=prob.round_id).hex()
     assert bundle.filled_count == len(plan.fills)
     assert bundle.amm_legs_count == len(plan.amm_legs)
+    assert bundle.attester == "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
 
     raw_cd = bytes.fromhex(bundle.calldata_hex[2:])
     expected_sel = keccak(text=bundle.function_signature)[:4]
@@ -152,6 +164,7 @@ async def test_evm_settlement_calldata_encoding_and_gateway_endpoint(tmp_path: P
             "bytes[]",
             "(uint256,uint256,uint256)[]",
             "(address,bytes32,address,address,uint256,uint256)[]",
+            "bytes",
         ],
         raw_cd[4:],
     )
@@ -159,10 +172,44 @@ async def test_evm_settlement_calldata_encoding_and_gateway_endpoint(tmp_path: P
     assert len(decoded[2]) == len(plan.fills)
     assert len(decoded[3]) == len(plan.fills)
     assert len(decoded[4]) == len(plan.amm_legs)
+    assert len(decoded[5]) == 65
+    assert "0x" + decoded[5].hex() == bundle.attestation_hex
+    digest = bytes.fromhex(bundle.settlement_digest[2:])
+    assert recover_address(digest, decoded[5]) == bundle.attester
+    # Digest recomputed from decoded batch components matches Python's bundle digest.
+    recomputed = settlement_approval_digest(
+        round_id_hash=decoded[0],
+        filled_tuples=[tuple(row) for row in decoded[1]],
+        fills_call=[(int(f[0]), int(f[1]), int(f[2])) for f in decoded[3]],
+        amm_swaps=[
+            (s[0], bytes(s[1]), s[2], s[3], int(s[4]), int(s[5])) for s in decoded[4]
+        ],
+        chain_id=prob.chain_id,
+        verifying_contract=prob.verifying_contract,
+    )
+    assert recomputed == digest
+
+    # Endpoint refuses to emit unattested calldata when no attester key is configured.
+    unconfigured = create_gateway_app(
+        telemetry_path=tmp_path / "rounds_no_key.jsonl",
+        deployment_path=tmp_path / "deploy_no_key.json",
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=unconfigured), base_url="http://gw"
+    ) as client:
+        resp = await client.post(
+            "/v1/settlement/encode",
+            json={"problem": prob.model_dump(), "plan": plan.model_dump()},
+        )
+        assert resp.status_code == 503
+        # Signed solve must fail closed rather than return a plan with no settlement path.
+        solve_resp = await client.post("/v1/solve", json=prob.model_dump())
+        assert solve_resp.status_code == 503
 
     app = create_gateway_app(
         telemetry_path=tmp_path / "rounds.jsonl",
         deployment_path=tmp_path / "deploy.json",
+        attester_private_key=_TEST_PKS[0],
     )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gw") as client:
         resp = await client.post(
@@ -171,6 +218,34 @@ async def test_evm_settlement_calldata_encoding_and_gateway_endpoint(tmp_path: P
         )
         assert resp.status_code == 200, resp.text
         assert resp.json()["calldata_hex"] == bundle.calldata_hex
+        assert resp.json()["settlement_digest"] == bundle.settlement_digest
+        assert resp.json()["attestation_hex"] == bundle.attestation_hex
+
+
+def test_python_settlement_attestation_matches_foundry_cross_language_vector():
+    """Lock the Python digest/signature to the exact values asserted by the Foundry cross-language test."""
+    settlement = "0x29ced945BB6A5acc52d2A29C7c7e8E5f84Cf299d"
+    adapter = "0x2fB4bEC86aBEB9724c036c544313F58a535F1af4"
+    py_signer = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
+    weth = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+    usdc = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+
+    digest = settlement_approval_digest(
+        round_id_hash=keccak(text="py_cross_lang"),
+        filled_tuples=[(py_signer, weth, usdc, 10**18, 2_000 * 10**6, 42, 2_000_000_000, False)],
+        fills_call=[(0, 10**18, 2_050 * 10**6)],
+        amm_swaps=[(adapter, keccak(text="v2_weth_usdc"), weth, usdc, 10**18, 2_050 * 10**6)],
+        chain_id=1,
+        verifying_contract=settlement,
+    )
+    assert digest.hex() == "903eb55613632f5492b7288bfd36563af5e35bb04626d0aa281b0be96d7fc4ac"
+    attester, sig = sign_settlement_attestation(digest, _TEST_PKS[0])
+    assert attester == py_signer
+    assert sig.hex() == (
+        "fd1ee30de38b2c03268a6073987bbc780b337a917e8e8f273f8f63422caf0a0e"
+        "2d8983be987f7694157aa3ceec838b59ece293f21f8c27d496f61cd88b90f7e600"
+    )
+    assert recover_address(digest, sig) == py_signer
 
 
 @pytest.mark.asyncio
@@ -303,3 +378,44 @@ async def test_dual_independent_validators_reach_identical_u16_weights():
     assert report["u16_weights_v1"] == report["u16_weights_v2"]
     assert report["unauthenticated_status"] == 401
     assert report["non_allowlisted_validator_status"] == 403
+
+
+@pytest.mark.asyncio
+async def test_gateway_concurrent_signed_replay_reserved_and_persisted(tmp_path: Path):
+    """Concurrent duplicate signed solves yield exactly one 200 + one 409; state persists across restart."""
+    prob = _make_signed_problem("concurrent_replay", seed=303, deadline=2_000_000_000)
+    telemetry = tmp_path / "rounds.jsonl"
+    deploy = tmp_path / "deploy.json"
+    app = create_gateway_app(
+        telemetry_path=telemetry,
+        deployment_path=deploy,
+        attester_private_key=_TEST_PKS[0],
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gw") as client:
+        r1, r2 = await asyncio.gather(
+            client.post("/v1/solve", json=prob.model_dump()),
+            client.post("/v1/solve", json=prob.model_dump()),
+        )
+    assert sorted([r1.status_code, r2.status_code]) == [200, 409]
+    ok = r1 if r1.status_code == 200 else r2
+    assert ok.json()["settlement_bundle"] is not None
+    assert (tmp_path / "nonce_replay_guard.json").exists()
+
+    # A fresh gateway process sharing the same directory must reject the already-settled nonce.
+    app2 = create_gateway_app(
+        telemetry_path=telemetry,
+        deployment_path=deploy,
+        attester_private_key=_TEST_PKS[0],
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app2), base_url="http://gw") as client:
+        r3 = await client.post("/v1/solve", json=prob.model_dump())
+    assert r3.status_code == 409
+    assert "nonce_already_consumed" in r3.json()["detail"]
+
+
+def test_corrupt_nonce_replay_journal_fails_closed(tmp_path: Path):
+    """A corrupted persisted replay journal must raise on load instead of silently allowing replays."""
+    bad = tmp_path / "nonce_replay_guard.json"
+    bad.write_text("{not valid json", encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid nonce replay state file"):
+        NonceReplayGuard(state_path=bad)

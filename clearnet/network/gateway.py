@@ -191,6 +191,7 @@ def _make_demo_endpoint(uid: int, name: str, solver: Any) -> MinerEndpoint:
         hotkey=kp.ss58_address,
         name=name,
         base_url=f"http://{name}.clearnet.local",
+        coldkey=f"demo_coldkey_{uid}",
         transport=httpx.ASGITransport(app=miner_app),
     )
 
@@ -200,6 +201,7 @@ def create_gateway_app(
     deployment_path: Path | str | None = None,
     api_key: str | None = None,
     nonce_guard: NonceReplayGuard | None = None,
+    attester_private_key: str | None = None,
 ) -> FastAPI:
     app = FastAPI(title="ClearNet Consumer Gateway", version="0.2.0")
     install_safe_validation_handler(app)
@@ -219,7 +221,13 @@ def create_gateway_app(
     t_path = Path(telemetry_path)
     d_path = Path(deployment_path) if deployment_path is not None else t_path.parent / "testnet_deployment.json"
     configured_api_key = api_key if api_key is not None else (os.environ.get("CLEARNET_GATEWAY_API_KEY") or None)
-    replay_guard = nonce_guard or NonceReplayGuard()
+    configured_attester_key = (
+        attester_private_key
+        if attester_private_key is not None
+        else (os.environ.get("CLEARNET_SETTLEMENT_ATTESTER_KEY") or None)
+    )
+    # Persist nonce consumption next to telemetry so replay protection survives restarts.
+    replay_guard = nonce_guard or NonceReplayGuard(state_path=t_path.parent / "nonce_replay_guard.json")
 
     flagship = CowRingHybridSolver(n_chunks=12)
     baseline = BaselineGreedySolver()
@@ -307,39 +315,57 @@ def create_gateway_app(
     async def solve(problem: BatchProblem, request: Request) -> SolveResponse:
         _enforce_api_key(request)
         _enforce_rate_limit(request, limit_per_min=60)
-        ok_nonce, nonce_err = replay_guard.check_batch(problem)
+        if problem.require_intent_signatures and not configured_attester_key:
+            raise HTTPException(
+                status_code=503,
+                detail="settlement attester key not configured (CLEARNET_SETTLEMENT_ATTESTER_KEY)",
+            )
+        ok_nonce, nonce_err = replay_guard.reserve_batch(problem)
         if not ok_nonce:
             raise HTTPException(status_code=409, detail=nonce_err)
         try:
-            plan = await asyncio.to_thread(flagship.solve, problem)
-            base_plan = await asyncio.to_thread(baseline.solve, problem)
-            ver = verify_plan(problem, plan)
-            base_ver = verify_plan(problem, base_plan)
-        except (ValueError, KeyError) as exc:
-            raise HTTPException(status_code=422, detail=f"invalid problem inputs: {exc}") from exc
-        if problem.require_intent_signatures and not ver.valid:
-            raise HTTPException(status_code=422, detail=ver.reason)
-        base_usdc = (base_ver.net_surplus_usdc / USDC_MICRO) if base_ver.valid else 0.0
-        cur_usdc = (ver.net_surplus_usdc / USDC_MICRO) if ver.valid else 0.0
+            try:
+                plan = await asyncio.to_thread(flagship.solve, problem)
+                base_plan = await asyncio.to_thread(baseline.solve, problem)
+                ver = verify_plan(problem, plan)
+                base_ver = verify_plan(problem, base_plan)
+            except (ValueError, KeyError) as exc:
+                raise HTTPException(status_code=422, detail=f"invalid problem inputs: {exc}") from exc
+            if problem.require_intent_signatures and not ver.valid:
+                raise HTTPException(status_code=422, detail=ver.reason)
+            base_usdc = (base_ver.net_surplus_usdc / USDC_MICRO) if base_ver.valid else 0.0
+            cur_usdc = (ver.net_surplus_usdc / USDC_MICRO) if ver.valid else 0.0
 
-        bundle: SettlementBundle | None = None
-        if ver.valid and problem.require_intent_signatures:
-            bundle = encode_settle_batch_calldata(problem, plan)
-        if ver.valid:
-            replay_guard.mark_consumed(problem, {f.intent_id for f in plan.fills})
+            bundle: SettlementBundle | None = None
+            if ver.valid and problem.require_intent_signatures:
+                bundle = encode_settle_batch_calldata(
+                    problem, plan, attester_private_key=configured_attester_key
+                )
+            if ver.valid:
+                replay_guard.commit_reserved(problem, {f.intent_id for f in plan.fills})
+            else:
+                replay_guard.release_reserved(problem)
 
-        return SolveResponse(
-            plan=plan,
-            verification=ver,
-            baseline_net_surplus_usdc=round(base_usdc, 4),
-            excess_surplus_usdc=round(max(0.0, cur_usdc - base_usdc), 4),
-            settlement_bundle=bundle,
-        )
+            return SolveResponse(
+                plan=plan,
+                verification=ver,
+                baseline_net_surplus_usdc=round(base_usdc, 4),
+                excess_surplus_usdc=round(max(0.0, cur_usdc - base_usdc), 4),
+                settlement_bundle=bundle,
+            )
+        except BaseException:
+            replay_guard.release_reserved(problem)
+            raise
 
     @app.post("/v1/settlement/encode", response_model=SettlementBundle)
     async def encode_settlement(req: SettlementEncodeRequest, request: Request) -> SettlementBundle:
         _enforce_api_key(request)
         _enforce_rate_limit(request, limit_per_min=60)
+        if not configured_attester_key:
+            raise HTTPException(
+                status_code=503,
+                detail="settlement attester key not configured (CLEARNET_SETTLEMENT_ATTESTER_KEY)",
+            )
         ver = verify_plan(req.problem, req.plan)
         if not ver.valid:
             raise HTTPException(status_code=422, detail=f"invalid execution plan: {ver.reason}")
@@ -348,6 +374,7 @@ def create_gateway_app(
                 req.problem,
                 req.plan,
                 adapter_addresses=req.adapter_addresses,
+                attester_private_key=configured_attester_key,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc

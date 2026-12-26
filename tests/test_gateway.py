@@ -46,6 +46,10 @@ async def test_gateway_end_to_end(tmp_path: Path):
         demo = r_demo.json()
         assert demo["telemetry"]["round_id"] == "round_001"
         assert len(demo["telemetry"]["scoring"]["details"]) == 9
+        assert all(
+            str(d["coldkey"]).startswith("demo_coldkey_")
+            for d in demo["telemetry"]["scoring"]["details"]
+        )
         topo = demo["topology"]
         assert topo["round_id"] == "round_001"
         assert len(topo["tokens"]) == 6

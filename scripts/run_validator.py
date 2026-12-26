@@ -7,6 +7,7 @@ import asyncio
 import ipaddress
 from pathlib import Path
 import sys
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -19,20 +20,46 @@ from clearnet.solvers.baseline import BaselineGreedySolver
 
 
 def is_safe_public_axon_ip(ip_str: str) -> bool:
-    """Reject loopback, private, link-local (cloud metadata), multicast, reserved & unspecified IPs."""
+    """Allow only globally routable unicast IPs (reject loopback, RFC1918, CGNAT, metadata, docs, etc.)."""
     if not ip_str:
         return False
     try:
         ip = ipaddress.ip_address(ip_str.strip())
     except ValueError:
         return False
-    return not (
-        ip.is_loopback
-        or ip.is_private
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
+    # Unwrap IPv4-mapped IPv6 (e.g. ::ffff:100.64.0.1) and validate the embedded IPv4.
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv4Address):
+        # Defensive explicit blocklist; is_global already covers these on supported Pythons.
+        for net in (
+            ipaddress.ip_network("0.0.0.0/8"),
+            ipaddress.ip_network("10.0.0.0/8"),
+            ipaddress.ip_network("100.64.0.0/10"),  # carrier-grade NAT (RFC 6598)
+            ipaddress.ip_network("127.0.0.0/8"),
+            ipaddress.ip_network("169.254.0.0/16"),  # link-local / cloud metadata
+            ipaddress.ip_network("172.16.0.0/12"),
+            ipaddress.ip_network("192.0.0.0/24"),
+            ipaddress.ip_network("192.0.2.0/24"),
+            ipaddress.ip_network("192.168.0.0/16"),
+            ipaddress.ip_network("198.18.0.0/15"),
+            ipaddress.ip_network("198.51.100.0/24"),
+            ipaddress.ip_network("203.0.113.0/24"),
+            ipaddress.ip_network("224.0.0.0/4"),
+            ipaddress.ip_network("240.0.0.0/4"),
+        ):
+            if ip in net:
+                return False
+    return bool(
+        ip.is_global
+        and not (
+            ip.is_loopback
+            or ip.is_private
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        )
     )
 
 
@@ -48,6 +75,20 @@ def parse_miners(spec: str) -> list[MinerEndpoint]:
         uid_s, hotkey, name, url = parts
         endpoints.append(MinerEndpoint(uid=int(uid_s), hotkey=hotkey, name=name, base_url=url))
     return endpoints
+
+
+def hydrate_miner_coldkeys(
+    miners: list[MinerEndpoint],
+    neurons: list[Any],
+) -> list[MinerEndpoint]:
+    """Fill missing explicit --miners coldkeys from the live metagraph by hotkey match."""
+    coldkey_by_hotkey = {
+        n.hotkey: n.coldkey for n in neurons if getattr(n, "hotkey", "") and getattr(n, "coldkey", "")
+    }
+    for m in miners:
+        if not m.coldkey and m.hotkey in coldkey_by_hotkey:
+            m.coldkey = coldkey_by_hotkey[m.hotkey]
+    return miners
 
 
 def discover_miners_from_metagraph(
@@ -88,7 +129,7 @@ async def main() -> None:
     parser.add_argument(
         "--miners",
         default="",
-        help="Optional explicit uid:hotkey:name:url list (if omitted and --netuid > 0, auto-discovers via metagraph)",
+        help="Optional explicit uid:hotkey:name:url list (coldkeys hydrate from the metagraph when --netuid > 0)",
     )
     parser.add_argument("--rounds", type=int, default=10, help="Number of rounds (0 = run continuously)")
     parser.add_argument("--interval", type=float, default=24.0, help="Seconds between rounds")
@@ -120,6 +161,11 @@ async def main() -> None:
     explicit_miners = bool(args.miners.strip())
     if explicit_miners:
         miners = parse_miners(args.miners)
+        if args.netuid > 0:
+            try:
+                hydrate_miner_coldkeys(miners, chain.get_metagraph_neurons())
+            except Exception:
+                pass
     elif args.netuid > 0:
         miners = discover_miners_from_metagraph(chain, nat_loopback_ip=args.nat_loopback_ip.strip())
         print(f"Auto-discovered {len(miners)} axon-serving miners from {args.network} NetUID {args.netuid}")

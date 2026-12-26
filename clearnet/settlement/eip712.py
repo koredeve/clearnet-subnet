@@ -193,6 +193,8 @@ class NonceReplayGuard:
     def __init__(self, state_path: Path | str | None = None) -> None:
         self.state_path = Path(state_path) if state_path is not None else None
         self._used: set[str] = set()
+        # Nonces reserved by an in-flight solve request (blocks concurrent replay races).
+        self._inflight: set[str] = set()
         self.load()
 
     @staticmethod
@@ -204,31 +206,79 @@ class NonceReplayGuard:
             return
         try:
             data = json.loads(self.state_path.read_text(encoding="utf-8"))
-            self._used = {str(x) for x in (data.get("used_nonces") or [])}
-        except Exception:
-            pass
+            used = data.get("used_nonces")
+            if not isinstance(used, list):
+                raise ValueError("used_nonces must be a list")
+            self._used = {str(x) for x in used}
+        except Exception as exc:
+            # Fail closed: a corrupt replay journal must never silently reset to empty.
+            raise ValueError(f"invalid nonce replay state file {self.state_path}: {exc}") from exc
 
     def save(self) -> None:
         if self.state_path is None:
             return
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        self.state_path.write_text(
+        tmp_path = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
+        tmp_path.write_text(
             json.dumps({"used_nonces": sorted(self._used)}, indent=2) + "\n",
             encoding="utf-8",
         )
+        tmp_path.replace(self.state_path)
 
-    def check_batch(self, problem: "BatchProblem") -> tuple[bool, str]:
-        """Ensure no signed intent in BatchProblem reuses a previously settled or in-batch nonce."""
-        batch_keys: set[str] = set()
+    def _batch_keys(self, problem: "BatchProblem") -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
         for it in problem.intents:
             if it.signer and it.nonce is not None:
-                k = self._key(problem.chain_id, problem.verifying_contract, it.signer, it.nonce)
-                if k in self._used:
-                    return False, f"nonce_already_consumed:{it.intent_id}"
-                if k in batch_keys:
-                    return False, f"duplicate_batch_nonce:{it.intent_id}"
-                batch_keys.add(k)
+                out.append(
+                    (
+                        it.intent_id,
+                        self._key(problem.chain_id, problem.verifying_contract, it.signer, it.nonce),
+                    )
+                )
+        return out
+
+    def check_batch(self, problem: "BatchProblem") -> tuple[bool, str]:
+        """Ensure no signed intent in BatchProblem reuses a consumed, reserved, or in-batch nonce."""
+        batch_keys: set[str] = set()
+        for iid, k in self._batch_keys(problem):
+            if k in self._used:
+                return False, f"nonce_already_consumed:{iid}"
+            if k in self._inflight:
+                return False, f"nonce_in_flight:{iid}"
+            if k in batch_keys:
+                return False, f"duplicate_batch_nonce:{iid}"
+            batch_keys.add(k)
         return True, "ok"
+
+    def reserve_batch(self, problem: "BatchProblem") -> tuple[bool, str]:
+        """Atomically check and reserve all signed intent nonces for an in-flight request."""
+        ok, reason = self.check_batch(problem)
+        if not ok:
+            return False, reason
+        for _, k in self._batch_keys(problem):
+            self._inflight.add(k)
+        return True, "ok"
+
+    def commit_reserved(
+        self,
+        problem: "BatchProblem",
+        filled_intent_ids: set[str],
+    ) -> None:
+        """Persist filled nonces as consumed and release this batch's in-flight reservations."""
+        changed = False
+        for iid, k in self._batch_keys(problem):
+            if iid in filled_intent_ids and k not in self._used:
+                self._used.add(k)
+                changed = True
+        for _, k in self._batch_keys(problem):
+            self._inflight.discard(k)
+        if changed:
+            self.save()
+
+    def release_reserved(self, problem: "BatchProblem") -> None:
+        """Release in-flight reservations after a failed/non-settling request."""
+        for _, k in self._batch_keys(problem):
+            self._inflight.discard(k)
 
     def mark_consumed(
         self,

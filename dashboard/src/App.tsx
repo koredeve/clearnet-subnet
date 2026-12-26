@@ -148,6 +148,10 @@ export default function App() {
   const topSolver = board[0];
   const slashedRows = board.filter((r) => r.last_slashed);
   const sybilRows = board.filter((r) => !r.last_slashed && r.cluster_size > 1);
+  const topClusterSize = sybilRows[0]?.cluster_size ?? 0;
+  const sybilWinners = sybilRows.filter(
+    (r) => r.cluster_size === topClusterSize && r.sybil_penalty === 1
+  ).length;
   const latestExcess = topology?.excess_surplus_usdc ?? topSolver?.last_excess_surplus_usdc ?? 0;
   const latestCow = topology?.cow_volume_usdc ?? topSolver?.last_cow_volume_usdc ?? 0;
 
@@ -326,7 +330,7 @@ export default function App() {
                             <li className="defense-item sybil">
                               <span className="mono">Sybil cluster (k={sybilRows[0].cluster_size})</span>
                               <span className="mono" style={{ color: "var(--accent-gold)" }}>
-                                cluster-cap · {sybilRows[0].sybil_penalty.toFixed(3)}x (WTA route rep / 1/g^1.5)
+                                cluster-cap · {sybilWinners} WTA winner of {topClusterSize}
                               </span>
                             </li>
                           )}
@@ -343,7 +347,7 @@ export default function App() {
                     Miner Weights &amp; Verification Leaderboard
                   </h2>
                   <span className="panel-meta">
-                    EMA α=0.25 · slash=-35% · WTA routing cap + 1/g^1.5 distinct-routing tie
+                    EMA α=0.25 · slash=-35% · cluster-level WTA cap (one winner per near-equivalence cluster)
                   </span>
                 </div>
                 {board.length === 0 ? (

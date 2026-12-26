@@ -19,7 +19,12 @@ from clearnet.scoring.mechanism import IncentiveMechanism, MinerSubmission
 from clearnet.solvers.baseline import BaselineGreedySolver
 from clearnet.solvers.cow_hybrid_solver import CowRingHybridSolver
 from clearnet.solvers.split_solver import MultiPoolSplitSolver
-from scripts.run_validator import discover_miners_from_metagraph, is_safe_public_axon_ip
+from scripts.run_validator import (
+    discover_miners_from_metagraph,
+    hydrate_miner_coldkeys,
+    is_safe_public_axon_ip,
+    parse_miners,
+)
 
 
 def _mk_sub(uid: int, prob, plan, coldkey: str = "", latency_ms: float = 100.0) -> MinerSubmission:
@@ -38,8 +43,8 @@ def _mk_sub(uid: int, prob, plan, coldkey: str = "", latency_ms: float = 100.0) 
     )
 
 
-def test_near_equivalent_solvers_not_falsely_zeroed_but_variants_cannot_amplify():
-    """Live UID1/UID2 chunk variants both score; registering 7 chunk variants as Sybils cannot amplify weight."""
+def test_near_equivalent_solvers_share_one_wta_cluster_cap_and_cannot_amplify():
+    """Near-equivalent split variants are one cluster: one WTA winner; 7 variants cannot amplify weight."""
     live_seed = 10148648660270252930
     prob_live = generate_batch(
         "sn776_blk8735410",
@@ -56,8 +61,13 @@ def test_near_equivalent_solvers_not_falsely_zeroed_but_variants_cannot_amplify(
         ],
     )
     assert all(d.valid for d in res_live.details)
-    assert res_live.weights[1] > 0.45 and res_live.weights[2] > 0.45
-    assert all(d.sybil_penalty > 0 for d in res_live.details)
+    # Two distinct chunk counts are still near-equivalent, so they form one cluster
+    # with exactly one WTA winner (not two representatives sharing/diluting the cap).
+    assert all(d.cluster_size == 2 for d in res_live.details)
+    assert sum(1 for d in res_live.details if d.raw_score > 0.0) == 1
+    assert sum(1 for d in res_live.details if d.sybil_penalty == 1.0) == 1
+    assert sum(res_live.weights.values()) == pytest.approx(1.0, abs=1e-9)
+    assert sorted(res_live.weights.values()) == pytest.approx([0.0, 1.0], abs=1e-9)
 
     # Seven variants of the same solver across seven UIDs must be grouped into one
     # cluster, with only the best representative scoring (WTA cluster cap).
@@ -91,6 +101,46 @@ def test_near_equivalent_solvers_not_falsely_zeroed_but_variants_cannot_amplify(
     assert res_7.weights[10] == pytest.approx(clean.weights[10], rel=1e-6)
 
 
+def test_distinct_routing_group_variants_collapse_to_single_cluster_winner():
+    """Distinct chunk/pool-split routings in one near-equivalence cluster get one WTA slot, not g shares."""
+    prob = generate_batch("routing_group_variants", seed=101)
+    cow = CowRingHybridSolver(n_chunks=8).solve(prob)
+    split = MultiPoolSplitSolver(n_chunks=8).solve(prob)
+
+    mech_clean = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
+    clean = mech_clean.score_round(
+        prob,
+        [
+            _mk_sub(10, prob, cow, coldkey="ck_honest_cow", latency_ms=100),
+            _mk_sub(11, prob, split, coldkey="ck_independent_split", latency_ms=101),
+        ],
+    )
+
+    # Five public hyperparameter variants with distinct AMM pair vectors, all in
+    # the same near-equivalent cluster as the honest Cow(8) plan.
+    variant_ns = (1, 4, 7, 10, 14)
+    mech_attack = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
+    subs = [
+        _mk_sub(uid, prob, CowRingHybridSolver(n_chunks=n).solve(prob), coldkey=f"ck_attacker_{uid}")
+        for uid, n in enumerate(variant_ns, start=1)
+    ] + [
+        _mk_sub(10, prob, cow, coldkey="ck_honest_cow", latency_ms=100),
+        _mk_sub(11, prob, split, coldkey="ck_independent_split", latency_ms=101),
+    ]
+    res = mech_attack.score_round(prob, subs)
+
+    cow_cluster = [d for d in res.details if d.uid != 11]
+    assert all(d.cluster_size == 1 + len(variant_ns) for d in cow_cluster)
+    assert sum(1 for d in cow_cluster if d.raw_score > 0.0) == 1
+    assert sum(1 for d in cow_cluster if d.sybil_penalty == 1.0) == 1
+    assert sum(res.weights[uid] for uid in range(1, 6)) <= clean.weights[10] + 0.01
+    assert sum(res.weights[d.uid] for d in cow_cluster) == pytest.approx(
+        clean.weights[10], rel=0.02
+    )
+    assert res.weights[11] == pytest.approx(clean.weights[11], abs=0.01)
+    assert sum(1 for d in res.details if d.uid in (1, 2, 3, 4, 5) and d.raw_score > 0.0) <= 1
+
+
 def test_lower_uid_copy_cannot_hijack_higher_uid_honest_miner():
     """Exact copies at lower UIDs that commit later must NEVER steal weight or zero honest UID 10."""
     prob = generate_batch("uid_hijack", seed=101)
@@ -111,13 +161,35 @@ def test_lower_uid_copy_cannot_hijack_higher_uid_honest_miner():
 
 
 def test_ssrf_private_and_metadata_axons_blocked():
-    """Validator metagraph discovery must drop loopback, private, unspecified & cloud-metadata SSRF IPs."""
-    assert not is_safe_public_axon_ip("127.0.0.1")
-    assert not is_safe_public_axon_ip("169.254.169.254")
-    assert not is_safe_public_axon_ip("10.0.0.1")
-    assert not is_safe_public_axon_ip("192.168.1.5")
-    assert not is_safe_public_axon_ip("0.0.0.0")
+    """Validator metagraph discovery must drop loopback, private, CGNAT, docs & cloud-metadata SSRF IPs."""
+    blocked = [
+        "127.0.0.1",
+        "169.254.169.254",
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.5",
+        "0.0.0.0",
+        "100.64.0.1",
+        "100.127.255.254",
+        "198.18.0.1",
+        "192.0.2.1",
+        "203.0.113.5",
+        "224.0.0.1",
+        "240.0.0.1",
+        "::1",
+        "::",
+        "fc00::1",
+        "fe80::1",
+        "::ffff:100.64.0.1",
+        "::ffff:127.0.0.1",
+        "not-an-ip",
+        "",
+    ]
+    for ip in blocked:
+        assert not is_safe_public_axon_ip(ip), ip
     assert is_safe_public_axon_ip("105.127.13.128")
+    assert is_safe_public_axon_ip("8.8.8.8")
+    assert is_safe_public_axon_ip("2001:4860:4860::8888")
 
     class MockChain(ChainClient):
         def __init__(self):
@@ -133,6 +205,9 @@ def test_ssrf_private_and_metadata_axons_blocked():
                 ChainNeuron(uid=2, hotkey="hk2", coldkey="ck2", axon_ip="169.254.169.254", axon_port=80),
                 ChainNeuron(uid=3, hotkey="hk3", coldkey="ck3", axon_ip="10.0.0.5", axon_port=8093),
                 ChainNeuron(uid=4, hotkey="hk4", coldkey="ck4", axon_ip="105.127.13.128", axon_port=8091),
+                ChainNeuron(uid=5, hotkey="hk5", coldkey="ck5", axon_ip="100.64.0.1", axon_port=8094),
+                ChainNeuron(uid=6, hotkey="hk6", coldkey="ck6", axon_ip="198.18.0.1", axon_port=8095),
+                ChainNeuron(uid=7, hotkey="hk7", coldkey="ck7", axon_ip="::ffff:169.254.169.254", axon_port=80),
             ]
 
     eps = discover_miners_from_metagraph(MockChain())
@@ -290,3 +365,17 @@ async def test_duplicate_intent_id_and_pool_id_rejected(tmp_path: Path):
         assert r_pool.status_code == 422
         r_cross = await client.post("/v1/solve", json=cross_dup_pool)
         assert r_cross.status_code == 422
+
+
+def test_explicit_miners_hydrate_coldkeys_from_metagraph():
+    """Explicit --miners endpoints receive live metagraph coldkeys so the per-coldkey cap applies."""
+    eps = parse_miners("1:hk1:miner_a:http://203.0.113.10:8091,2:hk2:miner_b:http://203.0.113.11:8092")
+    assert [e.uid for e in eps] == [1, 2]
+    assert all(e.coldkey == "" for e in eps)
+    neurons = [
+        ChainNeuron(uid=1, hotkey="hk1", coldkey="ck_live_1", axon_ip="203.0.113.10", axon_port=8091),
+        ChainNeuron(uid=3, hotkey="hk9", coldkey="ck_other", axon_ip="203.0.113.12", axon_port=8093),
+    ]
+    hydrate_miner_coldkeys(eps, neurons)
+    assert eps[0].coldkey == "ck_live_1"
+    assert eps[1].coldkey == ""

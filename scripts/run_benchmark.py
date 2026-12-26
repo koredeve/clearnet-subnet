@@ -40,6 +40,7 @@ def _make_ep(uid: int, name: str, solver) -> MinerEndpoint:
         hotkey=kp.ss58_address,
         name=name,
         base_url=f"http://{name}.clearnet.local",
+        coldkey=f"bench_coldkey_{uid}",
         transport=httpx.ASGITransport(app=app),
     )
 
@@ -133,7 +134,7 @@ async def main() -> None:
         agg = sum(final_weights.get(u, 0.0) for u in clustered_uids)
         print(
             f"Clustered UIDs {clustered_uids} aggregate EMA weight: {agg:.6f} "
-            "(per-round cap: at most one representative per routing group)"
+            "(per-round WTA cluster cap: at most one scoring representative across the whole cluster)"
         )
 
     uids_u16, w_u16 = mech.u16_weights()

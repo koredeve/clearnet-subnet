@@ -108,7 +108,7 @@ def make_frame_01_intro(out: Path) -> None:
     cards = [
         ("LIVE TESTNET NETUID 776", "Active · 3 neurons · Applied\nSetWeights (8735675-0007)", GOLD),
         ("100% VERIFIED MATH", "Exact integer conservation, DFS\nacyclicity & sequential AMM replay", TEAL),
-        ("EVM SETTLEMENT READY", "EIP-712 signed intents +\nClearNetSettlement.sol (7/7 pass)", CRIMSON),
+        ("EVM SETTLEMENT READY", "EIP-712 signed intents +\nClearNetSettlement.sol (16/16 pass)", CRIMSON),
     ]
     cw = 520
     gap = 55
@@ -122,7 +122,7 @@ def make_frame_01_intro(out: Path) -> None:
 
     draw.text(
         (124, 975),
-        "Bittensor SDK v11.3.17  ·  69 Pytest + 7 Foundry Passing  ·  clearnet-subnet.vercel.app",
+        "Bittensor SDK v11.3.17  ·  74 Pytest + 16 Foundry Passing  ·  clearnet-subnet.vercel.app",
         font=_load_font(22, mono=True),
         fill=MUTED,
     )
@@ -183,7 +183,7 @@ def make_frame_04_testnet(out: Path) -> None:
 
     draw.text(
         (106, 855),
-        "* UIDs 1,6,7,8 cluster k=4: WTA route rep per round; cluster EMA total = 0.4775 (cap).",
+        "* UIDs 1,6,7,8 cluster k=4: one cluster-WTA winner per round; aggregate EMA = 0.4775.",
         font=_load_font(19, mono=True),
         fill=GOLD,
     )
@@ -251,13 +251,13 @@ def make_frame_05_settlement(out: Path) -> None:
         ]),
         ("GATEWAY SECURITY & REPLAY PROTECTION", TEAL, [
             "POST /v1/solve: X-API-Key auth + NonceReplayGuard (409 replay)",
-            "POST /v1/settlement/encode -> ABI settleBatch(...) calldata",
+            "POST /v1/settlement/encode -> attester-signed settleBatch(...)",
             "resolve_token_address() + canonical DEFAULT_VERIFIER_CONTRACT",
         ]),
         ("PRODUCTION NETWORK HARDENING", INK, [
             "TTL-protected LRU commit cache + asyncio.to_thread execution",
             "Per-IP rate limiting + persisted EMA state across restarts",
-            "Metagraph SSRF filter blocks loopback / link-local / 169.254",
+            "Metagraph SSRF filter blocks loopback / private / CGNAT / 169.254",
         ]),
     ]
     ly = 230
@@ -275,16 +275,16 @@ def make_frame_05_settlement(out: Path) -> None:
     draw.text((1025, 162), "ClearNetSettlement.sol · FOUNDRY & CI", font=_load_font(23, bold=True, mono=True), fill=TEAL)
     right_blocks = [
         ("ATOMIC ESCROW CONTRACT (Solidity 0.8.24)", TEAL, [
-            "Immutable EIP-712 DOMAIN_SEPARATOR + INTENT_TYPEHASH",
-            "Low-s ECDSA ecrecover + per-signer usedNonces[signer][nonce]",
-            "Enforces deadline, cross-multiplied slippage & reentrancy lock",
-            "Verifies IAmmAdapter execution deltas + atomic CoW solvency",
+            "EIP-712 DOMAIN_SEPARATOR, INTENT_TYPEHASH & settlementDigest",
+            "Attester-authorized batch + per-signer usedNonces[signer][nonce]",
+            "Low-s ECDSA, deadline, slippage, reentrancy & self-funded guard",
+            "Robust ERC-20 calls (standard + no-return) + atomic CoW solvency",
         ]),
         ("CROSS-LANGUAGE FOUNDRY & PYTEST SUITE", GOLD, [
-            "cd contracts && forge test -vvv -> 7/7 PASSED (0 failed)",
-            "Exact Python <-> Solidity EIP-712 digest & execution parity",
-            "pytest -v -> 69/69 PASSED (math, red-team, audit, settlement)",
-            "GitHub Actions CI GREEN (Python + Foundry + Vite)",
+            "cd contracts && forge test -vvv -> 16/16 PASSED (0 failed)",
+            "Exact Python <-> Solidity digest & attestation parity",
+            "pytest -v -> 74/74 PASSED (math, red-team, audit, settlement)",
+            "GitHub Actions CI configured: pytest + Foundry + Vite",
         ]),
     ]
     ry = 230
@@ -298,8 +298,8 @@ def make_frame_05_settlement(out: Path) -> None:
 
     draw.rounded_rectangle([1025, 760, 1810, 945], radius=8, fill=ELEV, outline=TEAL, width=2)
     draw.text((1055, 792), "VERIFIED AUTOMATED CHECKS", font=_load_font(19, bold=True, mono=True), fill=TEAL)
-    draw.text((1055, 838), "69/69 Pytest  ·  7/7 Foundry  ·  Vite Build OK", font=_load_font(23, bold=True, mono=True), fill=INK)
-    draw.text((1055, 886), "CI Run #51732034589 Green on main", font=_load_font(19, mono=True), fill=GOLD)
+    draw.text((1055, 838), "74/74 Pytest  ·  16/16 Foundry  ·  Vite Build OK", font=_load_font(23, bold=True, mono=True), fill=INK)
+    draw.text((1055, 886), "Verified locally: pytest + Foundry + Vite  ·  CI runs on main", font=_load_font(19, mono=True), fill=GOLD)
 
     img.save(out)
 
@@ -468,21 +468,21 @@ def main() -> None:
                 shot_full,
                 p,
                 "ANTI-GAMING & SYBIL CAP",
-                "sr25519 Commit-Reveal, Slashing & WTA Routing-Group Cap",
+                "sr25519 Commit-Reveal, Slashing & Cluster WTA Cap",
                 CRIMSON,
                 crop_box=(0, 610, 1920, 1745),
             ),
-            "Every miner signs commit and reveal payloads with a Bittensor sr25519 hotkey. Conservation cheaters, double-spend pool attackers, and single-wei reveal tampers are slashed to zero weight. Sybil clones are caught by broad equivalence clustering and bounded by a winner-take-all routing-group cap: exact copies receive zero, distinct top routings share at most one-over-g-to-the-one-point-five, and aggregate cluster weight never beats one best solver.",
+            "Every miner signs commit and reveal payloads with a Bittensor sr25519 hotkey. Conservation cheaters, double-spend pool attackers, and single-wei reveal tampers are slashed to zero weight. Sybil clones are caught by broad equivalence clustering and bounded by a cluster-level winner-take-all cap: exactly one best member of each cluster scores, exact copies and distinct near-equivalent routing variants receive zero, and aggregate cluster weight never beats one best solver.",
         ),
         (
             "frame_04_testnet.png",
             lambda p: make_frame_04_testnet(p),
-            "Across twenty live-price benchmark rounds, CoW hybrid captured over eighty-three thousand dollars in average CoW volume and earned 0.5225 weight, while all attackers scored zero and the four-UID split cluster stayed capped at 0.4775 aggregate EMA. On Bittensor Testnet NetUID 776, miners UID 1 and UID 2 registered ServeAxon endpoints, completed a real HTTP commit-reveal round, and submitted SetWeights extrinsic 8735675-0007—confirmed applied on-chain at block 8,735,958 with weights 0.5154 and 0.4846. Independent validators converge bit-for-bit on the same problem hash and u16 weights while rejecting unauthenticated commits.",
+            "Across twenty live-price benchmark rounds, CoW hybrid captured over eighty-three thousand dollars in average CoW volume and earned 0.5225 weight, while all attackers scored zero and the four-UID split cluster used one cluster-WTA slot per round and ended at 0.4775 aggregate EMA. On Bittensor Testnet NetUID 776, miners UID 1 and UID 2 registered ServeAxon endpoints, completed a real HTTP commit-reveal round, and submitted SetWeights extrinsic 8735675-0007—confirmed applied on-chain at block 8,735,958 with weights 0.5154 and 0.4846. Independent validators converge bit-for-bit on the same problem hash and u16 weights while rejecting unauthenticated commits.",
         ),
         (
             "frame_05_settlement.png",
             lambda p: make_frame_05_settlement(p),
-            "ClearNet also ships production consumer and settlement rails. Intents can be signed with EIP-712, checked directly inside verify plan, guarded against replay by NonceReplayGuard, and encoded into ClearNetSettlement dot sol calldata. All seven Foundry Solidity tests—including cross-language EIP-712 digest parity—all sixty-nine pytest tests, and GitHub Actions CI pass.",
+            "ClearNet also ships consumer and settlement rails. Intents can be signed with EIP-712, checked directly inside verify plan, guarded by persisted replay protection, and encoded into ClearNetSettlement dot sol calldata only when the validator attester signs the exact round, intents, fills, and AMM swaps. Settlement is self-funded, supports standard and no-return ERC-20 tokens, and passes all sixteen Foundry Solidity tests—including cross-language digest and attestation parity—and all seventy-four pytest tests, with GitHub Actions running the same checks on push.",
         ),
         (
             "frame_06_gtm.png",

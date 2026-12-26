@@ -13,7 +13,18 @@ from .eip712 import (
     sign_intent_eip712,
     verify_intent_eip712,
 )
-from .evm_adapter import SETTLE_BATCH_SIGNATURE, SettlementBundle, encode_settle_batch_calldata
+from .evm_adapter import (
+    SETTLE_BATCH_SIGNATURE,
+    SettlementBundle,
+    domain_separator,
+    encode_settle_batch_calldata,
+    hash_amm_swaps,
+    hash_fills,
+    hash_intents,
+    recover_address,
+    settlement_approval_digest,
+    sign_settlement_attestation,
+)
 
 __all__ = [
     "DEFAULT_TOKEN_ADDRESSES",
@@ -25,9 +36,16 @@ __all__ = [
     "NonceReplayGuard",
     "SettlementBundle",
     "build_eip712_signable",
+    "domain_separator",
     "eip712_intent_digest",
     "encode_settle_batch_calldata",
+    "hash_amm_swaps",
+    "hash_fills",
+    "hash_intents",
+    "recover_address",
     "resolve_token_address",
+    "settlement_approval_digest",
     "sign_intent_eip712",
+    "sign_settlement_attestation",
     "verify_intent_eip712",
 ]

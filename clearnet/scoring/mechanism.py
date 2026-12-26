@@ -80,13 +80,11 @@ class IncentiveMechanism:
     - Commit-reveal enforcement: missing commit, tampered reveal, invalid signature,
       or timeout triggers immediate slash (0 round score + multiplicative EMA decay).
     - Broad Sybil clustering + winner-take-all cluster cap: near-equivalent plans
-      (including chunking / pool-split variants) are merged into one cluster. Members
-      sharing the same pool-agnostic AMM routing flow form one routing group (exact
-      copies or redistributed fills); only its best member can score and all other
-      group members receive 0. Distinct top-quality routing groups within 1% of the
-      best cluster economics share the cap via 1 / g^sybil_exponent (g = number of top
-      routing groups), so genuinely distinct near-equivalent routings are not falsely
-      zeroed while total cluster weight cannot exceed the best member's score.
+      (including chunking / pool-split variants) are merged into one cluster. Only the
+      single highest base-score member of each cluster can score; all other members
+      receive 0 (`sybil_cluster_inferior_clone`). A cluster therefore has exactly one
+      representative and its total weight cannot exceed that one plan. Routing-variant
+      farming cannot create multiple representatives or dilute/zero an honest winner.
     - Latency taper: full multiplier up to target_latency_ms, linear taper to 0.5 at commit_sla_ms.
     - Rolling EMA with multiplicative slash: rewards sustained surplus and rapidly zeroes cheaters.
     """
@@ -315,15 +313,14 @@ class IncentiveMechanism:
 
         # Pass 2: Connected-component Sybil clustering over near-equivalent economic
         # outcomes, followed by a winner-take-all cluster cap:
-        #   * Members sharing the same pool-agnostic AMM routing flow form one routing
-        #     group (e.g. exact copies or CoW-surplus redistribution of the same route).
-        #     Only the best member of a routing group can represent it; all other members
-        #     receive 0, so copies and fill-redistribution variants cannot dilute or farm.
-        #   * Distinct top-quality routing groups within 1% of the cluster's best economic
-        #     score share the cluster cap via 1 / g^sybil_exponent (g = number of top
-        #     routing groups). This keeps genuinely distinct near-equivalent routings
-        #     (e.g. different chunkings) scoring while total cluster weight cannot exceed
-        #     a single best member.
+        #   * Every near-equivalent plan (exact copies, CoW-surplus redistribution,
+        #     token-pair detours, chunking or pool-split variants) lands in one cluster.
+        #   * Exactly one member -- the highest base score (economics/quality/latency),
+        #     then deterministic tie-break -- receives the full cluster cap. Every
+        #     other member receives 0. So an attacker cannot create multiple scoring
+        #     representatives by submitting distinct routing-group variants, cannot
+        #     dilute the winner, and cannot zero an honest winner unless the attacker's
+        #     single plan itself has a strictly higher base score (normal competition).
         parent = {idx: idx for idx in valid_indices}
 
         def find(x: int) -> int:
@@ -399,7 +396,6 @@ class IncentiveMechanism:
             )
             base_scores[idx] = economic_scores[idx] * d.latency_multiplier
 
-        top_economic_tol = 0.01
         for members in clusters.values():
             k = len(members)
             if k == 1:
@@ -409,52 +405,27 @@ class IncentiveMechanism:
                 details[idx].raw_score = base_scores[idx]
                 continue
 
-            # Routing groups: identical pool-agnostic AMM pair flow is one economic
-            # route. Only its best representative may earn the cluster cap.
-            routing_members: dict[str, list[int]] = defaultdict(list)
-            for idx in members:
-                routing_key = json.dumps(
-                    amm_pair_vecs[idx],
-                    sort_keys=True,
-                    separators=(",", ":"),
-                )
-                routing_members[routing_key].append(idx)
-
-            max_econ = max(economic_scores[i] for i in members)
-            reps: list[int] = []
-            for idxs in routing_members.values():
-                group_best_econ = max(economic_scores[i] for i in idxs)
-                if group_best_econ >= max_econ * (1.0 - top_economic_tol):
-                    # Winner-take-all inside a routing group: best base score
-                    # (quality/economics then latency taper); deterministic tie-break.
-                    rep = max(
-                        idxs,
-                        key=lambda i: (
-                            base_scores[i],
-                            -details[i].commit_latency_ms,
-                            tie_break_by_idx.get(i, ""),
-                            -details[i].uid,
-                        ),
-                    )
-                    reps.append(rep)
-
+            # Winner-take-all across the whole cluster: one representative only.
+            # Best base score (quality/economics then latency taper), then earliest
+            # commit latency, then deterministic cryptographic tie-break.
+            winner = max(
+                members,
+                key=lambda i: (
+                    base_scores[i],
+                    -details[i].commit_latency_ms,
+                    tie_break_by_idx.get(i, ""),
+                    -details[i].uid,
+                ),
+            )
             for idx in members:
                 details[idx].cluster_size = k
                 details[idx].sybil_penalty = 0.0
                 details[idx].raw_score = 0.0
                 details[idx].reason = "sybil_cluster_inferior_clone"
 
-            if len(reps) == 1:
-                rep = reps[0]
-                details[rep].sybil_penalty = 1.0
-                details[rep].raw_score = base_scores[rep]
-                details[rep].reason = "ok"
-            else:
-                tie_penalty = 1.0 / (len(reps) ** self.sybil_exponent)
-                for rep in reps:
-                    details[rep].sybil_penalty = tie_penalty
-                    details[rep].raw_score = base_scores[rep] * tie_penalty
-                    details[rep].reason = "ok"
+            details[winner].sybil_penalty = 1.0
+            details[winner].raw_score = base_scores[winner]
+            details[winner].reason = "ok"
 
         # Per-coldkey hard cap: at most one scoring UID per coldkey (highest raw_score wins)
         by_coldkey: dict[str, list[int]] = defaultdict(list)
