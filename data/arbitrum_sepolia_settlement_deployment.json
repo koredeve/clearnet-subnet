@@ -1,0 +1,57 @@
+{
+  "mode": "execute",
+  "chain_id": 421614,
+  "deployer": "0x8E0Fea1a7f77364f43e9c9D0EA69289c77448544",
+  "attester": "0x8E0Fea1a7f77364f43e9c9D0EA69289c77448544",
+  "contracts": {
+    "settlement": {
+      "source": "src/ClearNetSettlement.sol:ClearNetSettlement",
+      "constructor_args": [
+        "0x8E0Fea1a7f77364f43e9c9D0EA69289c77448544"
+      ]
+    },
+    "uniswap_v3_adapter": {
+      "source": "src/amm/UniswapV3Adapter.sol:UniswapV3Adapter",
+      "constructor_args": [
+        "0x101F443B4d1b059569D643917553c771E1b9663E",
+        "0x248AB79Bbb9bC29bB72f7Cd42F17e054Fc40188e"
+      ]
+    }
+  },
+  "adapters": {
+    "v3": {
+      "router": "0x101F443B4d1b059569D643917553c771E1b9663E",
+      "factory": "0x248AB79Bbb9bC29bB72f7Cd42F17e054Fc40188e",
+      "pools": [
+        {
+          "pool_id": "v3_weth_usdc_5",
+          "pool_hash": "0xf29c90f2f20b2fe5fbeacde11a9c47c5d0475a4f2d77baef60480e8e57625056",
+          "pool": "0x6F112d524DC998381C09b4e53C7e5e2cc260f877",
+          "fee": 500
+        }
+      ]
+    }
+  },
+  "transactions": [
+    {
+      "action": "deploy_settlement",
+      "contract": "0xc6b85C7e163409D5148740896c32BBEa6D31B176",
+      "tx_hash": "0xbf03414c97811c8945e32bba03feddc42a1d49f79b8a0fec36e9f680701cc7e9"
+    },
+    {
+      "action": "deploy_v3_adapter",
+      "contract": "0xB0D055315B29f62607a91a0620408aa0E30e83F9",
+      "tx_hash": "0x1bfbdd7f259c369fd716a128477d2be4a4b73ed5b60cbd77ba38b4abeb189e2a"
+    },
+    {
+      "action": "register_v3_pool",
+      "pool_id": "v3_weth_usdc_5",
+      "tx_hash": "0x10c6ee0d55ad4c71606eaf498a96538351d673b6cf894d99d42438dc19c34b78"
+    }
+  ],
+  "rpc_url_chain_id": 421614,
+  "settlement": "0xc6b85C7e163409D5148740896c32BBEa6D31B176",
+  "adapter_addresses": {
+    "v3": "0xB0D055315B29f62607a91a0620408aa0E30e83F9"
+  }
+}

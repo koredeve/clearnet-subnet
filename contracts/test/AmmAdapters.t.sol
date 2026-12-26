@@ -104,6 +104,52 @@ contract MockV2Router is IUniswapV2Router02 {
     }
 }
 
+contract MockV3Router02 {
+    struct ExactInputSingleParams {
+        address tokenIn;
+        address tokenOut;
+        uint24 fee;
+        address recipient;
+        uint256 amountIn;
+        uint256 amountOutMinimum;
+        uint160 sqrtPriceLimitX96;
+    }
+
+    address public immutable factory;
+    uint256 public amountOut;
+    uint24 public lastFee;
+    uint256 public lastAmountIn;
+    uint256 public lastAmountOutMin;
+    address public lastRecipient;
+
+    constructor(address _factory) {
+        factory = _factory;
+    }
+
+    function setAmountOut(uint256 value) external {
+        amountOut = value;
+    }
+
+    function exactInputSingle(ExactInputSingleParams calldata params)
+        external
+        payable
+        returns (uint256 amountOut_)
+    {
+        require(
+            MockToken(params.tokenIn).transferFrom(msg.sender, address(this), params.amountIn),
+            "pull"
+        );
+        require(amountOut >= params.amountOutMinimum, "slippage");
+        require(MockToken(params.tokenOut).transfer(params.recipient, amountOut), "push");
+        lastFee = params.fee;
+        lastAmountIn = params.amountIn;
+        lastAmountOutMin = params.amountOutMinimum;
+        lastRecipient = params.recipient;
+        require(params.sqrtPriceLimitX96 == 0, "limit");
+        amountOut_ = amountOut;
+    }
+}
+
 contract MockV3Factory is IUniswapV3Factory {
     mapping(address => mapping(address => mapping(uint24 => address))) private _pools;
 
@@ -353,6 +399,28 @@ contract AmmAdaptersTest {
         assert(router.lastAmountIn() == 1e18);
         assert(router.lastRecipient() == bob);
         assert(weth.allowance(address(adapter), address(router)) == 0);
+
+        // SwapRouter02 compatibility (no deadline field; selector 0x04e45aaf)
+        MockV3Router02 router02 = new MockV3Router02(address(factory));
+        router02.setAmountOut(2_100e6);
+        usdc.mint(address(router02), 10_000e6);
+        UniswapV3Adapter adapter02 = new UniswapV3Adapter(address(router02), address(factory));
+        bytes32 key02 = keccak256("v3_weth_usdc_5_r02");
+        adapter02.setPool(key02, address(pool), 500);
+        vm.prank(alice);
+        weth.approve(address(adapter02), type(uint256).max);
+        vm.prank(alice);
+        uint256 out02 = adapter02.swap(key02, address(weth), address(usdc), 1e18, 1_900e6, bob);
+        assert(out02 == 2_100e6);
+        assert(usdc.balanceOf(bob) == 4_100e6);
+        assert(weth.balanceOf(alice) == 3e18);
+        assert(weth.balanceOf(address(adapter02)) == 0);
+        assert(usdc.balanceOf(address(adapter02)) == 0);
+        assert(router02.lastFee() == 500);
+        assert(router02.lastAmountIn() == 1e18);
+        assert(router02.lastAmountOutMin() == 1_900e6);
+        assert(router02.lastRecipient() == bob);
+        assert(weth.allowance(address(adapter02), address(router02)) == 0);
 
         // Fee tier not matching canonical factory pool
         bytes32 wrongFeeKey = keccak256("v3_wrong_fee");

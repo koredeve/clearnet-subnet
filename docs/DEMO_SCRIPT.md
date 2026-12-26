@@ -3,6 +3,8 @@
 **Target:** HackQuest Final Submission Video (Track 1: Build a Subnet)  
 **Rendered Deliverable:** [`scripts/build_demo_video.py`](../scripts/build_demo_video.py) (`1920x1080`, `30fps`, `en-US-AndrewNeural` neural voiceover normalized to `-14 LUFS`, `0.45s` fade transitions).
 
+> **Post-v3 addendum:** After the v3 video render, the settlement contracts were also deployed to public **Arbitrum Sepolia** and a real attested `settleBatch` swap was executed (`0.001 WETH -> 2.478319 USDC`). See [`SETTLEMENT_PROOF.md`](SETTLEMENT_PROOF.md) for receipts, verification commands, and caveats. Test counts remain `21/21` Foundry + `79/79` Pytest.
+
 ---
 
 ### Scene 1 — The Problem & ClearNet

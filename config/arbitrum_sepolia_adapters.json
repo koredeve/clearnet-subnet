@@ -1,0 +1,14 @@
+{
+  "adapters": {
+    "v3": {
+      "router": "0x101F443B4d1b059569D643917553c771E1b9663E",
+      "factory": "0x248AB79Bbb9bC29bB72f7Cd42F17e054Fc40188e",
+      "pools": {
+        "v3_weth_usdc_5": {
+          "pool": "0x6F112d524DC998381C09b4e53C7e5e2cc260f877",
+          "fee": 500
+        }
+      }
+    }
+  }
+}

@@ -28,6 +28,12 @@ jobs:
         run: |
           pytest -v -o addopts="-p no:cacheprovider"
 
+      - name: Verify Arbitrum Sepolia settlement proof bundle offline
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python scripts/verify_arbitrum_settlement_proof.py --offline
+
       - name: Set up Foundry
         uses: foundry-rs/foundry-toolchain@v1
 

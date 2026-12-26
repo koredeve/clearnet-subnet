@@ -31,14 +31,23 @@ interface ISwapRouterV3 {
 
 /// @title UniswapV3Adapter
 /// @notice Concrete single-pool Uniswap V3 adapter for ClearNetSettlement.
-/// @dev Supports the canonical Uniswap V3 SwapRouter (`exactInputSingle` with deadline).
-///      Owner registers `keccak256(bytes(problem pool_id)) => (pool, fee)`. At swap time the
-///      registered pool must equal `factory.getPool(tokenIn, tokenOut, fee)`.
+/// @dev Supports both the canonical Uniswap V3 SwapRouter (`exactInputSingle` with deadline)
+///      and SwapRouter02 (`exactInputSingle` without deadline, used on Arbitrum Sepolia and
+///      other L2 deployments). Owner registers `keccak256(bytes(problem pool_id)) =>
+///      (pool, fee)`. At swap time the registered pool must equal
+///      `factory.getPool(tokenIn, tokenOut, fee)`.
 contract UniswapV3Adapter is IAmmAdapter, AdapterBase {
     struct PoolConfig {
         address pool;
         uint24 fee;
     }
+
+    // exactInputSingle((address,address,uint24,address,uint256,uint256,uint256,uint160))
+    // Canonical Uniswap V3 SwapRouter (includes deadline).
+    bytes4 private constant EXACT_INPUT_SINGLE_V1_SELECTOR = 0x414bf389;
+    // exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))
+    // Uniswap V3 SwapRouter02 (no deadline field; used on Arbitrum Sepolia and many L2s).
+    bytes4 private constant EXACT_INPUT_SINGLE_V2_SELECTOR = 0x04e45aaf;
 
     address public immutable router;
     address public immutable factory;
@@ -52,6 +61,7 @@ contract UniswapV3Adapter is IAmmAdapter, AdapterBase {
     error InvalidAmount();
     error InvalidTokenPair();
     error InsufficientOutput(uint256 received, uint256 required);
+    error InvalidRouterReturn();
 
     event PoolRegistered(bytes32 indexed poolIdHash, address indexed pool, uint24 fee);
 
@@ -94,18 +104,50 @@ contract UniswapV3Adapter is IAmmAdapter, AdapterBase {
         TokenUtils.safeTransferFrom(tokenIn, msg.sender, address(this), amountIn);
         TokenUtils.safeApprove(tokenIn, router, amountIn);
 
-        amountOut = ISwapRouterV3(router).exactInputSingle(
-            ISwapRouterV3.ExactInputSingleParams({
-                tokenIn: tokenIn,
-                tokenOut: tokenOut,
-                fee: cfg.fee,
-                recipient: recipient,
-                deadline: block.timestamp,
-                amountIn: amountIn,
-                amountOutMinimum: minAmountOut,
-                sqrtPriceLimitX96: 0
-            })
+        // Try canonical SwapRouter first; fall back to SwapRouter02 if the router rejects
+        // the deadline-bearing selector. Revert data from the first call is preserved when
+        // both fail so ordinary swap reverts (e.g. slippage) are not masked.
+        (bool ok, bytes memory ret) = router.call(
+            abi.encodeWithSelector(
+                EXACT_INPUT_SINGLE_V1_SELECTOR,
+                tokenIn,
+                tokenOut,
+                cfg.fee,
+                recipient,
+                block.timestamp,
+                amountIn,
+                minAmountOut,
+                uint160(0)
+            )
         );
+        if (ok && ret.length >= 32) {
+            amountOut = abi.decode(ret, (uint256));
+        } else {
+            (bool ok2, bytes memory ret2) = router.call(
+                abi.encodeWithSelector(
+                    EXACT_INPUT_SINGLE_V2_SELECTOR,
+                    tokenIn,
+                    tokenOut,
+                    cfg.fee,
+                    recipient,
+                    amountIn,
+                    minAmountOut,
+                    uint160(0)
+                )
+            );
+            if (ok2) {
+                if (ret2.length < 32) revert InvalidRouterReturn();
+                amountOut = abi.decode(ret2, (uint256));
+            } else if (!ok) {
+                assembly {
+                    revert(add(ret, 32), mload(ret))
+                }
+            } else {
+                assembly {
+                    revert(add(ret2, 32), mload(ret2))
+                }
+            }
+        }
         if (amountOut < minAmountOut) revert InsufficientOutput(amountOut, minAmountOut);
 
         TokenUtils.safeApprove(tokenIn, router, 0);
