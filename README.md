@@ -1,9 +1,25 @@
+![ClearNet Banner](assets/clearnet-banner.png)
+
 # ClearNet — Decentralized Batch-Auction & Concentrated-Liquidity Clearing Solver Subnet
 
 **2026 Bittensor Global Hackathon · Track 1: Build a Subnet**  
 **Live Clearing Floor Dashboard:** https://clearnet-subnet.vercel.app  
-**Demo & Pitch Video (v2):** https://github.com/koredeve/clearnet-subnet/releases/tag/v0.2.0-demo-v2  
-Built natively on **Bittensor SDK v11 (`11.3.17`)**, **FastAPI**, **React/Vite**, and **deterministic integer / high-precision `Decimal` AMM math** (zero LLM judges, strict per-intent escrow conservation).
+**Demo & Pitch Video (v3 — Live Walkthrough):** https://github.com/koredeve/clearnet-subnet/releases/tag/v0.3.0-demo-v3  
+Built natively on **Bittensor SDK v11 (`11.3.17`)**, **FastAPI**, **React/Vite**, and **Solidity `0.8.24` / Foundry** (`79/79` pytest + `21/21` Foundry passing, live on Bittensor Testnet **`NetUID 776`**).
+
+### Try ClearNet in 30 Seconds
+- **What it does & who it's for:** Every large on-chain swap across fragmented Uniswap V2, concentrated V3 ticks, and Curve pools loses money to slippage and closed solver cartels. ClearNet turns optimal batch-auction clearing into an open Bittensor market where wallets, DEX aggregators, and liquidity routers get deterministically verified, surplus-maximizing execution plans plus atomic EVM settlement calldata.
+- **Open the live app:** [ClearNet Clearing Floor Dashboard](https://clearnet-subnet.vercel.app) — inspect all 20 verified commit-reveal rounds, Coincidence-of-Wants rings, and Red-Team slashes immediately (or run the FastAPI gateway locally in 2 commands below to execute live rounds yourself).
+- **Verify on-chain Testnet proof (`NetUID 776`):** [Subnet Registration `8733479-6`](https://testnet.taostats.io/extrinsic/8733479-6) · [Applied `SetWeights` `8735675-0007`](https://testnet.taostats.io/extrinsic/8735675-0007)
+- **Watch the walkthrough:** [Demo & Pitch Video v3 (`v0.3.0-demo-v3`)](https://github.com/koredeve/clearnet-subnet/releases/tag/v0.3.0-demo-v3)
+
+---
+
+## Live Clearing Floor Preview
+
+| Batch Clearing Topology (Gold CoW Rings + Teal Multi-Pool Splits) | Red-Team Slashing & Cluster-Level WTA Leaderboard |
+|---|---|
+| ![ClearNet Batch Clearing Topology](assets/clearing-floor-topology.png) | ![ClearNet Red-Team Defense & Leaderboard](assets/redteam-leaderboard.png) |
 
 ---
 

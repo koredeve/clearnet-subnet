@@ -180,14 +180,20 @@ export default function App() {
               </div>
             )}
 
-            {testnet && (
-              <div className={`status-pill ${testnet.deployed ? "live" : "pending"}`}>
-                <span>
-                  {testnet.deployed
-                    ? `Testnet NetUID ${testnet.netuid}`
-                    : `Testnet pre-flight · NetUID 776`}
-                </span>
-                {!testnet.deployed && (
+            {testnet &&
+              (testnet.deployed ? (
+                <a
+                  href="https://testnet.taostats.io/extrinsic/8735675-0007"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="status-pill live"
+                  title="Verify applied SetWeights extrinsic 8735675-0007 on Taostats"
+                >
+                  <span>Testnet NetUID {testnet.netuid} ↗</span>
+                </a>
+              ) : (
+                <div className="status-pill pending">
+                  <span>Testnet pre-flight · NetUID 776</span>
                   <button
                     type="button"
                     className="copy-btn"
@@ -196,9 +202,8 @@ export default function App() {
                   >
                     {copied ? "Copied" : "Copy Owner"}
                   </button>
-                )}
-              </div>
-            )}
+                </div>
+              ))}
 
             <button
               type="button"
