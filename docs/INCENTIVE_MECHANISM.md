@@ -74,4 +74,5 @@ $$S_{\text{net}} = \sum_{u} \text{val}_{\text{USDC}}(\text{out}_u - \text{min\_o
    - If a UID rotates to a new `hotkey`, its prior `ema_scores[uid]` resets to `0.0` before scoring so rotated keys never inherit accrued trust.
    - Honest round: $\text{EMA}_i^{(t)} = (1 - \alpha)\,\text{EMA}_i^{(t-1)} + \alpha \cdot \hat{r}_i^{(t)}$ ($\alpha = 0.25$)
    - Slashed round (`invalid_sig`, `commit_mismatch`, `invalid_plan`, timeout): $\text{EMA}_i^{(t)} = (1 - \lambda)\,\text{EMA}_i^{(t-1)}$ ($\lambda = 0.35$)
+   - Absent from submissions (`uid` missing from the round's `submissions`, e.g. dropped from metagraph/axon discovery): treated as a slashed round with the same multiplicative decay $(1 - \lambda)$, clamped to `0.0` below `1e-9`. Stale EMA entries therefore decay out instead of keeping weight indefinitely; `last_hotkey_by_uid` is retained so a later hotkey rotation still resets trust.
 5. **On-Chain Normalization:** Final Bittensor weights are L1-normalized ($\sum w_i = 1.0$) and quantized to `u16` (`sum <= 65535`) via `bt.SetWeights`.

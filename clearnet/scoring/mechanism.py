@@ -79,6 +79,9 @@ class IncentiveMechanism:
       BaselineGreedySolver (single-hop sequential greedy) to earn positive score.
     - Commit-reveal enforcement: missing commit, tampered reveal, invalid signature,
       or timeout triggers immediate slash (0 round score + multiplicative EMA decay).
+    - Absent-UID reconciliation: any prior EMA entry whose UID does not appear in the
+      round's submissions is slashed exactly like a missing submission, so a miner
+      that drops out of discovery cannot retain stale weight indefinitely.
     - Broad Sybil clustering + winner-take-all cluster cap: near-equivalent plans
       (including chunking / pool-split variants) are merged into one cluster. Only the
       single highest base-score member of each cluster can score; all other members
@@ -142,6 +145,12 @@ class IncentiveMechanism:
         span = max(1.0, self.commit_sla_ms - self.target_latency_ms)
         frac = (latency_ms - self.target_latency_ms) / span
         return 1.0 - 0.5 * frac
+
+    def _slashed_ema(self, prev_ema: float) -> float:
+        new_ema = prev_ema * (1.0 - self.slash_penalty)
+        if new_ema < 1e-9:
+            return 0.0
+        return new_ema
 
     def score_round(
         self,
@@ -445,12 +454,11 @@ class IncentiveMechanism:
         total_raw = sum(details[idx].raw_score for idx in valid_indices)
 
         # Pass 3: Round normalization & EMA + multiplicative slash update
+        submitted_uids = {sub.uid for sub in submissions}
         for d in details:
             prev_ema = self.ema_scores.get(d.uid, 0.0)
             if d.slashed:
-                new_ema = prev_ema * (1.0 - self.slash_penalty)
-                if new_ema < 1e-9:
-                    new_ema = 0.0
+                new_ema = self._slashed_ema(prev_ema)
                 d.round_norm_score = 0.0
             else:
                 norm = (d.raw_score / total_raw) if total_raw > 0 else 0.0
@@ -460,6 +468,13 @@ class IncentiveMechanism:
                     new_ema = 0.0
             self.ema_scores[d.uid] = new_ema
             d.ema_score = new_ema
+
+        # UIDs absent from this round's submissions (e.g. dropped from metagraph
+        # discovery after clearing axon metadata) never reach the slash paths above.
+        # Apply the same multiplicative EMA slash so stale weight cannot persist.
+        for uid in sorted(self.ema_scores):
+            if uid not in submitted_uids:
+                self.ema_scores[uid] = self._slashed_ema(self.ema_scores[uid])
 
         self.save_state()
 

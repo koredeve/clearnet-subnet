@@ -10,6 +10,7 @@ from clearnet.scoring.mechanism import IncentiveMechanism, MinerSubmission
 from clearnet.solvers.attacks import ConservationCheaterSolver
 from clearnet.solvers.baseline import BaselineGreedySolver
 from clearnet.solvers.cow_hybrid_solver import CowRingHybridSolver
+from clearnet.solvers.split_solver import MultiPoolSplitSolver
 
 
 def _mk_sub(uid: int, hk: str, problem, plan, salt: str = "s1", lat_ms: float = 200.0) -> MinerSubmission:
@@ -107,3 +108,91 @@ def test_ema_slash_decays_previously_honest_cheater():
     cheat2 = ConservationCheaterSolver(CowRingHybridSolver()).solve(p2)
     mech.score_round(p2, [_mk_sub(1, "hk1", p2, cheat2)])
     assert mech.ema_scores[1] == ema_before * 0.5
+
+
+def test_absent_uid_is_slashed_and_loses_weight():
+    """UID absent from submissions decays like a slashed miner, not keeping stale weight."""
+    mech = IncentiveMechanism(
+        baseline_solver_fn=BaselineGreedySolver().solve,
+        slash_penalty=0.9,
+    )
+    p1 = generate_batch("absent_1", seed=101)
+    cow1 = CowRingHybridSolver(n_chunks=8).solve(p1)
+    split1 = MultiPoolSplitSolver(n_chunks=8).solve(p1)
+    r1 = mech.score_round(
+        p1,
+        [
+            _mk_sub(10, "hk10", p1, cow1, salt="s10"),
+            _mk_sub(11, "hk11", p1, split1, salt="s11"),
+        ],
+    )
+    assert r1.weights[10] > 0.0 and r1.weights[11] > 0.0
+    ema10_r1 = mech.ema_scores[10]
+    assert ema10_r1 > 0.0
+
+    # UID 10 disappears from submissions (as if dropped from metagraph discovery).
+    r_last = None
+    for i in range(9):
+        p = generate_batch(f"absent_{i + 2}", seed=200 + i)
+        plan = CowRingHybridSolver(n_chunks=8).solve(p)
+        r_last = mech.score_round(p, [_mk_sub(11, "hk11", p, plan, salt=f"s{i + 12}")])
+        if i == 0:
+            assert mech.ema_scores[10] == pytest.approx(ema10_r1 * 0.1, rel=1e-12)
+            assert mech.ema_scores[11] > 0.0
+
+    assert r_last is not None
+    assert 10 not in {d.uid for d in r_last.details}
+    assert mech.ema_scores[10] == 0.0
+    assert mech.normalized_weights()[10] == 0.0
+    uids, _ = mech.u16_weights()
+    assert 10 not in uids
+    assert 11 in uids
+
+
+def test_hotkey_rotation_after_absence_still_resets_ema():
+    """Retaining last_hotkey through absent rounds preserves the rotation reset invariant."""
+    mech = IncentiveMechanism(
+        baseline_solver_fn=BaselineGreedySolver().solve,
+        slash_penalty=0.5,
+    )
+    p1 = generate_batch("rot_abs_1", seed=301)
+    plan1 = CowRingHybridSolver(n_chunks=8).solve(p1)
+    mech.score_round(p1, [_mk_sub(7, "hk_old", p1, plan1, salt="s1")])
+    ema_before = mech.ema_scores[7]
+    assert ema_before > 0.0
+
+    p2 = generate_batch("rot_abs_2", seed=302)
+    mech.score_round(p2, [])
+    assert mech.ema_scores[7] == pytest.approx(ema_before * 0.5, rel=1e-12)
+    assert mech.last_hotkey_by_uid[7] == "hk_old"
+
+    p3 = generate_batch("rot_abs_3", seed=303)
+    base3 = BaselineGreedySolver().solve(p3)
+    r3 = mech.score_round(p3, [_mk_sub(7, "hk_new", p3, base3, salt="s3")])
+    assert r3.details[0].ema_score == 0.0
+    assert mech.normalized_weights()[7] == 0.0
+
+
+def test_absent_uid_decay_persists_across_restart(tmp_path):
+    state_file = tmp_path / "ema_absent_state.json"
+    p1 = generate_batch("absent_state_1", seed=401)
+    plan1 = CowRingHybridSolver(n_chunks=8).solve(p1)
+    mech1 = IncentiveMechanism(
+        baseline_solver_fn=BaselineGreedySolver().solve,
+        state_path=state_file,
+        slash_penalty=0.5,
+    )
+    mech1.score_round(p1, [_mk_sub(5, "hk5", p1, plan1, salt="s1")])
+    ema_before = mech1.ema_scores[5]
+    assert ema_before > 0.0
+
+    p2 = generate_batch("absent_state_2", seed=402)
+    mech1.score_round(p2, [])
+    assert mech1.ema_scores[5] == pytest.approx(ema_before * 0.5, rel=1e-12)
+
+    mech2 = IncentiveMechanism(
+        baseline_solver_fn=BaselineGreedySolver().solve,
+        state_path=state_file,
+        slash_penalty=0.5,
+    )
+    assert mech2.ema_scores[5] == pytest.approx(ema_before * 0.5, rel=1e-12)
