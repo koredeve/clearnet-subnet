@@ -1,4 +1,4 @@
-"""Build ClearNet's 1920x1080 30fps live-action Version 3 demo/pitch MP4."""
+"""Build ClearNet's 1920x1080 30fps live-action Version 4 demo/pitch MP4."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from PIL import Image, ImageDraw, ImageFont
 REPO = Path(__file__).resolve().parent.parent
 SCRATCH = Path("/Users/mac/.gemini/antigravity/brain/8de0b9b8-4057-4d84-aa53-bcecab6cd9d2/scratch")
 EDGE_TTS_BIN = Path("/Users/mac/Documents/Projects/portfolio/youtube-automation-engine/.venv/bin/edge-tts")
-OUT_REPO = REPO / "data" / "clearnet-demo-v3.mp4"
-OUT_DOWNLOADS = Path.home() / "Downloads" / "clearnet-demo-v3.mp4"
+OUT_REPO = REPO / "data" / "clearnet-demo-v4.mp4"
+OUT_DOWNLOADS = Path.home() / "Downloads" / "clearnet-demo-v4.mp4"
 
 W, H = 1920, 1080
 FADE_SEC = 0.45
@@ -107,7 +107,7 @@ def make_frame_01_intro(out: Path) -> None:
     cards = [
         ("LIVE TESTNET NETUID 776", "Active · 3 neurons · Applied\nSetWeights (8735675-0007)", GOLD),
         ("DETERMINISTIC VERIFIER", "Integer conservation, DFS cycle\nban & cluster-WTA Sybil defense", TEAL),
-        ("EVM SETTLEMENT + AMMs", "Attested ClearNetSettlement.sol\n+ V2/V3/Curve adapters (21 pass)", CRIMSON),
+        ("LIVE ARBITRUM SEPOLIA", "ClearNetSettlement 0xc6b85C7e\n+ attested V3 swap (21 Foundry)", CRIMSON),
     ]
     cw = 520
     gap = 55
@@ -121,7 +121,7 @@ def make_frame_01_intro(out: Path) -> None:
 
     draw.text(
         (124, 975),
-        "Bittensor SDK v11.3.17  ·  79 Pytest + 21 Foundry Passing  ·  clearnet-subnet.vercel.app",
+        "Bittensor SDK v11.3.17  ·  83 Pytest + 21 Foundry Passing  ·  clearnet-subnet.vercel.app",
         font=_load_font(22, mono=True),
         fill=MUTED,
     )
@@ -209,7 +209,7 @@ def make_frame_04_testnet(out: Path) -> None:
         ("ServeAxon UID 2: 8735410-0006", MUTED),
         ("round: sn776_blk8735670 · base $20,706.70", INK),
         ("extrinsic: 8735675-0007 (Blk 8,735,674)", GOLD),
-        ("checked_block: 8,743,036 -> status: applied", TEAL),
+        ("checked_block: 8,743,359 -> status: applied", TEAL),
         ("applied_weights: {1: 0.51537, 2: 0.48463}", TEAL),
         ("applied_matches_proof_weights: true", TEAL),
         ("pending_commits: []  (exit 0)", TEAL),
@@ -230,7 +230,7 @@ def make_frame_04_testnet(out: Path) -> None:
         ("consensus_identical: true", TEAL),
         ("unauthenticated_status: 401", GOLD),
         ("non_allowlisted_validator: 403", CRIMSON),
-        ("isolated auth_round_cache partition", MUTED),
+        ("absent UIDs slashed multiplicatively", MUTED),
     ]
     dy = 696
     for txt, col in dual_lines:
@@ -243,22 +243,22 @@ def make_frame_04_testnet(out: Path) -> None:
 def make_frame_05_settlement(out: Path) -> None:
     img = Image.new("RGB", (W, H), BG)
     draw = ImageDraw.Draw(img)
-    _draw_ribbon(draw, "EVM SETTLEMENT", "Attested ClearNetSettlement.sol & Concrete V2 / V3 / Curve Adapters", GOLD)
+    _draw_ribbon(draw, "LIVE EVM SETTLEMENT", "Arbitrum Sepolia Deployed Swap, ClearNetSettlement.sol & Adapters", GOLD)
 
-    # Left panel: Concrete AMM Adapters & Gateway Rails
+    # Left panel: Concrete AMM Adapters & Live Arbitrum Sepolia Swap
     draw.rounded_rectangle([70, 125, 935, 995], radius=10, fill=SURFACE, outline=BORDER, width=2)
     draw.rectangle([70, 125, 935, 131], fill=GOLD)
-    draw.text((110, 162), "CONCRETE AMM ADAPTERS & GATEWAY RAILS", font=_load_font(23, bold=True, mono=True), fill=GOLD)
+    draw.text((110, 162), "LIVE ARBITRUM SEPOLIA & ADAPTER RAILS", font=_load_font(23, bold=True, mono=True), fill=GOLD)
     left_blocks = [
-        ("SOLIDITY AMM ADAPTERS (contracts/src/amm/)", GOLD, [
-            "UniswapV2Adapter.sol: factory.getPair() + router checks",
-            "UniswapV3Adapter.sol: exactInputSingle + fee-tier binding",
-            "CurveAdapter.sol: int128 coins() lookup (3pool + receiver)",
-            "TokenUtils.sol + AdapterBase.sol: no-return ERC20 + rescue",
+        ("LIVE TESTNET SETTLEMENT (Chain 421614 · Blk 341117691)", GOLD, [
+            "ClearNetSettlement: 0xc6b85C7e163409D5148740896c32BBEa6D31B176",
+            "UniswapV3Adapter:   0xB0D055315B29f62607a91a0620408aa0E30e83F9",
+            "Attested settleBatch tx: 0x23098e1f6df32d9e1e045d656cc3dbe7...",
+            "Swap: 0.001 WETH -> 2.478319 USDC (2.428752 + 0.049567 rescue)",
         ]),
-        ("GATEWAY & DEPLOYMENT TOOLING", TEAL, [
-            "EIP-712 intent check inside verify_plan() + NonceReplayGuard",
-            "Attester-gated POST /v1/settlement/encode + X-API-Key auth",
+        ("CONCRETE ADAPTERS & SECURITY RAILS", TEAL, [
+            "UniswapV2Adapter, UniswapV3Adapter (SwapRouter/02), CurveAdapter",
+            "EIP-712 intent verification inside verify_plan() + NonceReplayGuard",
             "scripts/deploy_settlement.py -> local Anvil 7-tx smoke pass",
             "SSRF filter blocks loopback / private / CGNAT / metadata IPs",
         ]),
@@ -268,15 +268,15 @@ def make_frame_05_settlement(out: Path) -> None:
         draw.text((110, ly), heading, font=_load_font(18, bold=True, mono=True), fill=hcol)
         ly += 38
         for b in bullets:
-            draw.text((126, ly), f"· {b}", font=_load_font(18, mono=True), fill=INK)
+            draw.text((126, ly), f"· {b}", font=_load_font(17, mono=True), fill=INK)
             ly += 40
         ly += 48
 
     draw.rounded_rectangle([110, 745, 895, 945], radius=8, fill=ELEV, outline=GOLD, width=2)
-    draw.text((140, 775), "TRANSPARENT LIVE ROLLOUT SCOPE", font=_load_font(19, bold=True, mono=True), fill=GOLD)
-    draw.text((140, 822), "Testnet Bittensor NetUID 776 is LIVE & APPLIED.", font=_load_font(19, mono=True), fill=INK)
-    draw.text((140, 862), "EVM deployment verified via Foundry + Anvil;", font=_load_font(19, mono=True), fill=MUTED)
-    draw.text((140, 898), "deploy_settlement.py ready for chain credentials.", font=_load_font(19, mono=True), fill=MUTED)
+    draw.text((140, 775), "VERIFIABLE ON-CHAIN PROOF", font=_load_font(19, bold=True, mono=True), fill=GOLD)
+    draw.text((140, 822), "Bittensor NetUID 776 & Arbitrum Sepolia LIVE.", font=_load_font(19, mono=True), fill=INK)
+    draw.text((140, 862), "verify_arbitrum_settlement_proof.py --offline OK", font=_load_font(18, mono=True), fill=TEAL)
+    draw.text((140, 898), "Mainnet rollout & separate attester EOA ready.", font=_load_font(18, mono=True), fill=MUTED)
 
     # Right panel: ClearNetSettlement.sol + Foundry + Pytest + CI
     draw.rounded_rectangle([985, 125, 1850, 995], radius=10, fill=SURFACE, outline=BORDER, width=2)
@@ -289,11 +289,11 @@ def make_frame_05_settlement(out: Path) -> None:
             "Self-funded balance guard protects stranded pre-existing balances",
             "Enforces deadline, cross-multiplied slippage & reentrancy lock",
         ]),
-        ("$ forge test -vvv && pytest -v  (HEAD 9d435e9)", GOLD, [
+        ("$ forge test -vvv && pytest -v  (HEAD 6b1eed2)", GOLD, [
             "ClearNetSettlement.t.sol: 16 passed, 0 failed",
             "AmmAdapters.t.sol: 5 passed, 0 failed (21 total Foundry)",
-            "pytest (incl. Anvil 7-tx deploy smoke): 79 passed, 0 failed",
-            "GitHub Actions CI Run #51896328783: GREEN on main",
+            "pytest (incl. EMA absence slash + Anvil deploy): 83 passed",
+            "104 automated tests passing · GitHub Actions CI: GREEN",
         ]),
     ]
     ry = 230
@@ -307,8 +307,8 @@ def make_frame_05_settlement(out: Path) -> None:
 
     draw.rounded_rectangle([1025, 745, 1810, 945], radius=8, fill=ELEV, outline=TEAL, width=2)
     draw.text((1055, 775), "VERIFIED AUTOMATED CHECKS", font=_load_font(19, bold=True, mono=True), fill=TEAL)
-    draw.text((1055, 822), "79/79 Pytest · 21/21 Foundry · Vite Build OK", font=_load_font(22, bold=True, mono=True), fill=INK)
-    draw.text((1055, 872), "CI Run #51896328783 · Status: success (main)", font=_load_font(19, mono=True), fill=GOLD)
+    draw.text((1055, 822), "83/83 Pytest · 21/21 Foundry · Vite Build OK", font=_load_font(22, bold=True, mono=True), fill=INK)
+    draw.text((1055, 872), "GitHub Actions CI Green on main (6b1eed2)", font=_load_font(19, mono=True), fill=GOLD)
 
     img.save(out)
 
@@ -329,7 +329,7 @@ def make_frame_06_gtm(out: Path) -> None:
     pillars = [
         ("1. SURPLUS-SHARE API", "Partner wallets & DEX aggregators\ncall POST /v1/solve and share\n10–20% of positive excess surplus.", GOLD),
         ("2. ILLUSTRATIVE SCALE", "$10M/day cleared batch flow at\n15 bps excess surplus = $15k/day.\n15% take rate ≈ $820K ARR.", TEAL),
-        ("3. OPEN INFRASTRUCTURE", "NetUID 776 weights live ->\nAttested EVM V2/V3/Curve rails ->\nShadow CoW Swap & Mainnet.", INK),
+        ("3. DUAL TESTNET PROOF", "Bittensor NetUID 776 weights live\n+ Arbitrum Sepolia settleBatch ->\nShadow CoW Swap & Mainnet.", INK),
     ]
     cw = 520
     gap = 60
@@ -343,21 +343,23 @@ def make_frame_06_gtm(out: Path) -> None:
 
     draw.rounded_rectangle([120, 665, 1800, 955], radius=10, fill=ELEV, outline=GOLD, width=2)
     draw.text((160, 702), "OPEN CLEARNET TODAY — DASHBOARD, SOURCE & ON-CHAIN RECEIPTS", font=_load_font(21, bold=True, mono=True), fill=GOLD)
-    draw.text((160, 750), "Live App:   https://clearnet-subnet.vercel.app", font=_load_font(30, bold=True, mono=True), fill=TEAL)
-    draw.text((160, 804), "GitHub:     https://github.com/koredeve/clearnet-subnet", font=_load_font(30, bold=True, mono=True), fill=INK)
-    draw.text((160, 858), "Testnet:    https://testnet.taostats.io/extrinsic/8735675-0007  (NetUID 776)", font=_load_font(26, bold=True, mono=True), fill=GOLD)
+    draw.text((160, 750), "Live App:   https://clearnet-subnet.vercel.app", font=_load_font(29, bold=True, mono=True), fill=TEAL)
+    draw.text((160, 804), "GitHub:     https://github.com/koredeve/clearnet-subnet", font=_load_font(29, bold=True, mono=True), fill=INK)
+    draw.text((160, 858), "Bittensor:  https://testnet.taostats.io/extrinsic/8735675-0007  (NetUID 776)", font=_load_font(24, bold=True, mono=True), fill=GOLD)
     draw.text(
-        (160, 910),
-        "README.md  ·  contracts/src/ClearNetSettlement.sol  ·  contracts/src/amm/  ·  docs/",
+        (160, 908),
+        "Arbitrum Sepolia: 0xc6b85C7e163409D5148740896c32BBEa6D31B176  ·  tx 0x23098e1f...",
         font=_load_font(19, mono=True),
         fill=MUTED,
     )
     img.save(out)
 
 
-def _synth_audio(text: str, stem: Path, out_wav: Path) -> float:
-    raw_audio = stem.with_suffix(".mp3")
-    if EDGE_TTS_BIN.exists():
+def _synth_audio(text: str, stem: Path, out_wav: Path, prebuilt_audio: Path | None = None) -> float:
+    if prebuilt_audio is not None and prebuilt_audio.exists() and prebuilt_audio.stat().st_size > 1024:
+        raw_audio = prebuilt_audio
+    elif EDGE_TTS_BIN.exists():
+        raw_audio = stem.with_suffix(".mp3")
         try:
             subprocess.run(
                 [
@@ -381,7 +383,7 @@ def _synth_audio(text: str, stem: Path, out_wav: Path) -> float:
     subprocess.run(
         [
             "ffmpeg", "-y", "-i", str(raw_audio),
-            "-af", "apad=pad_dur=0.60,loudnorm=I=-14:TP=-1.5:LRA=11",
+            "-af", "apad=pad_dur=0.55,loudnorm=I=-14:TP=-1.5:LRA=11",
             "-ar", "48000", "-ac", "2",
             str(out_wav),
         ],
@@ -507,10 +509,9 @@ def main() -> None:
         if not p.exists():
             raise SystemExit(f"Missing live dashboard screenshot: {p}")
 
-    # Render live sequence frames for Scene 2
     live_frames: list[Path] = []
     for idx, src in enumerate(live_shots, start=1):
-        dst = SCRATCH / f"v3_frame_02_r{idx}.png"
+        dst = SCRATCH / f"v4_frame_02_r{idx}.png"
         make_frame_from_screenshot(
             src,
             dst,
@@ -524,17 +525,17 @@ def main() -> None:
 
     scenes = [
         (
-            "v3_frame_01_intro.png",
+            "v4_frame_01_intro.png",
             lambda p: make_frame_01_intro(p),
-            "If you swap a large trade across Uniswap V2, V3, and Curve today, you either pay heavy slippage or trust a private solver cartel. ClearNet turns optimal clearing into an open Bittensor market: anyone can run a solver, every math step gets checked deterministically, and it is already live on Bittensor Testnet NetUID 776.",
+            "Hey everyone — if you've ever tried to swap real size across Uniswap V2, V3, and Curve, you know the deal. You either eat heavy slippage, or you rely on a closed solver cartel. So I built ClearNet: an open batch-auction clearing subnet on Bittensor, already live on testnet subnet 776.",
         ),
         (
             live_frames,
             None,
-            "Let us open the Clearing Floor and run real clearing rounds right through our FastAPI gateway. Each click pits nine sr25519-signed miners against one another—matching opposing swaps peer-to-peer in gold CoW rings first, then splitting the rest across V2, V3, and Curve pools in teal. Watch rounds twenty-one through twenty-three update live: CoW volume climbs past ninety-six thousand and one hundred fourteen thousand dollars, beating the greedy baseline every round.",
+            "Let's jump straight into the live Clearing Floor. Every time a batch comes in, nine miners race to find the best route. First, they match opposing trades peer-to-peer in those gold Coincidence-of-Wants rings—zero AMM fees. Whatever's left gets split across V2, V3, and Curve pools in teal. You can watch rounds twenty-one through twenty-three clearing live right here, pushing CoW volume past a hundred and fourteen thousand dollars and beating the greedy baseline every single round.",
         ),
         (
-            "v3_frame_03_redteam.png",
+            "v4_frame_03_redteam.png",
             lambda p: make_frame_from_screenshot(
                 live_board,
                 p,
@@ -544,32 +545,33 @@ def main() -> None:
                 crop_box=(0, 610, 1920, 1745),
                 corner_pill="LIVE GATEWAY · ROUND 23",
             ),
-            "Scrolling down to the leaderboard shows why nobody can game the weights. Our conservation cheater, double-spend pool attacker, and tampered-reveal miner all get slashed straight to zero. Even when four Sybil clones submit the same strategy, our cluster-level winner-take-all cap picks one best winner per equivalence cluster and zeroes every duplicate—so cloning never buys extra weight.",
+            "Now, what stops miners from cheating? Everything is verified with deterministic math—no LLM judges at all. Scroll down to the leaderboard and you'll see our conservation cheater, double-spend attacker, and tampered-reveal miner all slashed straight to zero. And when four Sybil clones submit the same strategy, our cluster winner-take-all cap rewards just one winner and zeroes out every duplicate.",
         ),
         (
-            "v3_frame_04_testnet.png",
+            "v4_frame_04_testnet.png",
             lambda p: make_frame_04_testnet(p),
-            "Here is the live terminal verification against Bittensor Testnet NetUID 776. Miners UID 1 and UID 2 registered ServeAxon endpoints, ran a live HTTP commit-reveal round, and SetWeights extrinsic 8735675-0007 is confirmed applied on-chain at block 8.74 million with zero pending commits. Plus, two independent validators converge bit-for-bit on the same u16 weights while rejecting unauthenticated callers with HTTP 403.",
+            "This isn't just a local demo either. Here's the live terminal check against Bittensor testnet subnet 776. Both miners registered their axons, ran a real HTTP commit-reveal round, and our SetWeights transaction is confirmed applied on-chain with zero pending commits. Plus, two independent validators converge on the exact same weights while blocking unauthenticated callers.",
         ),
         (
-            "v3_frame_05_settlement.png",
+            "v4_frame_05_settlement.png",
             lambda p: make_frame_05_settlement(p),
-            "When you are ready to settle on-chain, intents can be signed with EIP-712, attested by the subnet signer, and executed atomically through ClearNetSettlement dot sol and our concrete Uniswap V2, V3, and Curve adapters. All twenty-one Foundry Solidity tests, all seventy-nine pytest tests including a live local Anvil broadcast, and GitHub Actions CI pass cleanly.",
+            "And we didn't stop at off-chain scoring. We deployed our attested ClearNet Settlement contract and concrete Uniswap V3 adapter live on Arbitrum Sepolia, and executed a real signed batch swap on-chain—verified end to end with EIP-712 signatures, replay protection, and over a hundred passing Python and Foundry tests in CI.",
         ),
         (
-            "v3_frame_06_gtm.png",
+            "v4_frame_06_gtm.png",
             lambda p: make_frame_06_gtm(p),
-            "Our business model stays completely aligned: wallets and aggregators only share a small percentage of verified extra surplus above baseline, never on losses. Open the live Vercel dashboard, check NetUID 776 on Taostats, or run a clearing round yourself from our GitHub repository today.",
+            "The business model stays simple and aligned: wallets and aggregators only share a small slice of the extra surplus we generate above baseline—never on losses. Try the live dashboard, inspect our on-chain proofs, or check out the repo on GitHub. Thanks for watching!",
         ),
     ]
 
     seg_mp4s: list[Path] = []
     durations: list[float] = []
     for idx, (target, renderer, script_text) in enumerate(scenes, start=1):
-        stem = SCRATCH / f"v3_voice_{idx:02d}"
-        wav_path = SCRATCH / f"v3_voice_{idx:02d}.wav"
-        dur = _synth_audio(script_text, stem, wav_path)
-        seg_path = SCRATCH / f"v3_seg_{idx:02d}.mp4"
+        stem = SCRATCH / f"v4_voice_{idx:02d}"
+        wav_path = SCRATCH / f"v4_voice_{idx:02d}.wav"
+        el_mp3 = SCRATCH / f"el_voice_{idx:02d}.mp3"
+        dur = _synth_audio(script_text, stem, wav_path, prebuilt_audio=el_mp3)
+        seg_path = SCRATCH / f"v4_seg_{idx:02d}.mp4"
         if isinstance(target, list):
             _render_live_sequence_segment(target, wav_path, dur, seg_path)
         else:

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
+
 import pytest
 
-from clearnet.engine.generator import generate_batch
+from clearnet.engine.generator import canonical_epoch_prices, generate_batch
 from clearnet.scoring.canonical import canonicalize_plan, compute_commitment
 from clearnet.scoring.mechanism import IncentiveMechanism, MinerSubmission
 from clearnet.solvers.attacks import ConservationCheaterSolver
@@ -13,11 +15,20 @@ from clearnet.solvers.cow_hybrid_solver import CowRingHybridSolver
 from clearnet.solvers.split_solver import MultiPoolSplitSolver
 
 
-def _mk_sub(uid: int, hk: str, problem, plan, salt: str = "s1", lat_ms: float = 200.0) -> MinerSubmission:
+def _mk_sub(
+    uid: int,
+    hk: str,
+    problem,
+    plan,
+    salt: str = "s1",
+    lat_ms: float = 200.0,
+    coldkey: str = "",
+) -> MinerSubmission:
     c = compute_commitment(canonicalize_plan(plan), salt, hk, problem.round_id)
     return MinerSubmission(
         uid=uid,
         hotkey=hk,
+        coldkey=coldkey,
         commit_hash=c,
         commit_latency_ms=lat_ms,
         reveal_plan=plan,
@@ -94,6 +105,51 @@ def test_sybil_cluster_superlinear_penalty():
     assert total_sybil_raw == pytest.approx(solo_raw, rel=1e-6)
     assert sum(1 for d in res_sybil.details if d.raw_score > 0.0) == 1
     assert sum(1 for d in res_sybil.details if d.sybil_penalty == 1.0) == 1
+
+
+def test_same_coldkey_hotkeys_cannot_zero_rivals_before_cap():
+    """One coldkey's hotkey portfolio cannot win multiple clusters and zero rivals before the cap runs.
+
+    Six solver settings from six hotkeys under one coldkey previously took 100% of this round:
+    all three rivals were zeroed by cluster WTA, then all but one of the portfolio's hotkeys were
+    removed by the later coldkey cap. With the pre-cap only the strongest plan enters the clusters,
+    so the rival split plan survives and is paid.
+    """
+    seed = int.from_bytes(sha256(b"clearnet-160").digest()[:6], "big")
+    problem = generate_batch(round_id=f"epoch_{seed}", seed=seed, live_prices=canonical_epoch_prices(seed))
+    solvers = {
+        "cow 16": CowRingHybridSolver(16),
+        "cow 8": CowRingHybridSolver(8),
+        "cow 4": CowRingHybridSolver(4),
+        "split 20": MultiPoolSplitSolver(20),
+        "split 12": MultiPoolSplitSolver(12),
+        "split 4": MultiPoolSplitSolver(4),
+    }
+    plans = {name: solver.solve(problem) for name, solver in solvers.items()}
+    rival_names = ("split 4", "split 12", "cow 8")
+    subs = [
+        _mk_sub(uid, f"attacker-{uid}", problem, plans[name], salt=f"a{uid}", lat_ms=500.0, coldkey="attacker-coldkey")
+        for uid, name in enumerate(solvers)
+    ]
+    subs += [
+        _mk_sub(len(solvers) + i, f"rival-{i}", problem, plans[name], salt=f"r{i}", lat_ms=1000.0, coldkey=f"rival-coldkey-{i}")
+        for i, name in enumerate(rival_names)
+    ]
+
+    mech = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
+    res = mech.score_round(problem, subs)
+    details = {d.uid: d for d in res.details}
+
+    attacker_positive = [uid for uid in range(len(solvers)) if details[uid].raw_score > 0.0]
+    assert len(attacker_positive) == 1
+    capped = [uid for uid in range(len(solvers)) if details[uid].reason == "coldkey_duplicate_capped"]
+    assert len(capped) == len(solvers) - 1
+    assert all(not details[uid].slashed for uid in range(len(solvers)))
+
+    rival_positive = [uid for uid in range(len(solvers), len(subs)) if details[uid].raw_score > 0.0]
+    assert rival_positive, "rival in the other strategy family must survive the pre-cap"
+    attacker_share = sum(res.weights[uid] for uid in range(len(solvers)))
+    assert attacker_share < 0.6  # was 1.0 before the fix
 
 
 def test_ema_slash_decays_previously_honest_cheater():

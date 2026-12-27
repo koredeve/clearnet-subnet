@@ -26,6 +26,13 @@ from .canonical import (
 U16_MAX = 65_535
 
 
+def _plan_strength(detail: "MinerScoreDetail", total_intents: int, best_excess: float) -> float:
+    """Pre-cluster base score: excess surplus x completeness^2 x convexity x latency."""
+    completeness = min(1.0, detail.filled_intents / total_intents)
+    quality_mult = (detail.excess_surplus_usdc / best_excess) ** 6 if best_excess > 0 else 1.0
+    return detail.excess_surplus_usdc * (completeness**2) * quality_mult * detail.latency_multiplier
+
+
 class MinerSubmission(BaseModel):
     uid: int
     hotkey: str
@@ -86,8 +93,14 @@ class IncentiveMechanism:
       (including chunking / pool-split variants) are merged into one cluster. Only the
       single highest base-score member of each cluster can score; all other members
       receive 0 (`sybil_cluster_inferior_clone`). A cluster therefore has exactly one
-      representative and its total weight cannot exceed that one plan. Routing-variant
-      farming cannot create multiple representatives or dilute/zero an honest winner.
+      representative and its total weight cannot exceed that one plan.
+    - Per-coldkey pre-cap BEFORE clustering: for each non-empty coldkey, only its single
+      highest base-score UID enters the clusters; its other UIDs receive 0
+      (`coldkey_duplicate_capped`) before they can win a cluster or zero rivals. A
+      same-coldkey hotkey portfolio therefore cannot knock honest miners out of other
+      clusters and then leave only the portfolio's survivor standing. Distinct coldkeys
+      are not linkable on-chain, so a multi-coldkey Sybil coalition remains a documented
+      limitation and is not solved by this cap.
     - Latency taper: full multiplier up to target_latency_ms, linear taper to 0.5 at commit_sla_ms.
     - Rolling EMA with multiplicative slash: rewards sustained surplus and rapidly zeroes cheaters.
     """
@@ -320,7 +333,37 @@ class IncentiveMechanism:
                 )
             )
 
-        # Pass 2: Connected-component Sybil clustering over near-equivalent economic
+        # Pass 2: Per-coldkey pre-cap BEFORE clustering. Only the strongest plan of each
+        # non-empty coldkey enters the clusters. A hotkey that the per-coldkey cap would
+        # zero must not first win another cluster and zero honest rivals there, and then
+        # leave the same coldkey's surviving hotkey as the only beneficiary.
+        total_it = max(1, len(problem.intents))
+        pre_best_excess = max((details[idx].excess_surplus_usdc for idx in valid_indices), default=0.0)
+        by_coldkey: dict[str, list[int]] = defaultdict(list)
+        for idx in valid_indices:
+            ck = coldkeys_by_idx.get(idx, "")
+            if ck:
+                by_coldkey[ck].append(idx)
+        capped: set[int] = set()
+        for ck_members in by_coldkey.values():
+            if len(ck_members) <= 1:
+                continue
+            winner_idx = max(
+                ck_members,
+                key=lambda i: (
+                    _plan_strength(details[i], total_it, pre_best_excess),
+                    -details[i].commit_latency_ms,
+                    tie_break_by_idx.get(i, ""),
+                    -details[i].uid,
+                ),
+            )
+            for idx in ck_members:
+                if idx != winner_idx:
+                    details[idx].reason = "coldkey_duplicate_capped"
+                    capped.add(idx)
+        valid_indices = [idx for idx in valid_indices if idx not in capped]
+
+        # Pass 3: Connected-component Sybil clustering over near-equivalent economic
         # outcomes, followed by a winner-take-all cluster cap:
         #   * Every near-equivalent plan (exact copies, CoW-surplus redistribution,
         #     token-pair detours, chunking or pool-split variants) lands in one cluster.
@@ -389,21 +432,12 @@ class IncentiveMechanism:
             clusters[find(idx)].append(idx)
 
         best_excess = max((details[idx].excess_surplus_usdc for idx in valid_indices), default=0.0)
-        total_it = max(1, len(problem.intents))
-
-        economic_scores: dict[int, float] = {}
         base_scores: dict[int, float] = {}
         for idx in valid_indices:
             d = details[idx]
             completeness = min(1.0, d.filled_intents / total_it)
-            quality_mult = (d.excess_surplus_usdc / best_excess) ** 6 if best_excess > 0 else 1.0
-            d.quality_multiplier = quality_mult
-            economic_scores[idx] = (
-                d.excess_surplus_usdc
-                * (completeness**2)
-                * quality_mult
-            )
-            base_scores[idx] = economic_scores[idx] * d.latency_multiplier
+            d.quality_multiplier = (d.excess_surplus_usdc / best_excess) ** 6 if best_excess > 0 else 1.0
+            base_scores[idx] = _plan_strength(d, total_it, best_excess)
 
         for members in clusters.values():
             k = len(members)
@@ -436,24 +470,9 @@ class IncentiveMechanism:
             details[winner].raw_score = base_scores[winner]
             details[winner].reason = "ok"
 
-        # Per-coldkey hard cap: at most one scoring UID per coldkey (highest raw_score wins)
-        by_coldkey: dict[str, list[int]] = defaultdict(list)
-        for idx in valid_indices:
-            ck = coldkeys_by_idx.get(idx, "")
-            if ck:
-                by_coldkey[ck].append(idx)
-        for ck_members in by_coldkey.values():
-            if len(ck_members) <= 1:
-                continue
-            winner_idx = max(ck_members, key=lambda i: (details[i].raw_score, -details[i].uid))
-            for idx in ck_members:
-                if idx != winner_idx:
-                    details[idx].raw_score = 0.0
-                    details[idx].reason = "coldkey_duplicate_capped"
-
         total_raw = sum(details[idx].raw_score for idx in valid_indices)
 
-        # Pass 3: Round normalization & EMA + multiplicative slash update
+        # Pass 4: Round normalization & EMA + multiplicative slash update
         submitted_uids = {sub.uid for sub in submissions}
         for d in details:
             prev_ema = self.ema_scores.get(d.uid, 0.0)
