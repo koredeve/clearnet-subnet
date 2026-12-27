@@ -423,8 +423,8 @@ def test_corrupt_nonce_replay_journal_fails_closed(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_gateway_default_and_override_adapter_addresses_in_bundles(tmp_path: Path):
-    """Configured adapter addresses are used for /v1/solve bundles and can be overridden per /settlement/encode request."""
+async def test_gateway_default_adapters_used_and_request_overrides_rejected(tmp_path: Path):
+    """Configured adapters are used for bundles; caller-supplied per-request adapter overrides are rejected."""
     adapters = {
         "v2": "0x1111111111111111111111111111111111111111",
         "v3": "0x2222222222222222222222222222222222222222",
@@ -458,6 +458,7 @@ async def test_gateway_default_and_override_adapter_addresses_in_bundles(tmp_pat
         for leg, swap in zip(plan.amm_legs, swaps):
             assert swap[0].lower() == adapters[leg.pool_type].lower()
 
+        # A caller must not be able to substitute arbitrary adapter addresses into attester-signed calldata.
         override_v2 = "0x4444444444444444444444444444444444444444"
         r2 = await client.post(
             "/v1/settlement/encode",
@@ -467,21 +468,8 @@ async def test_gateway_default_and_override_adapter_addresses_in_bundles(tmp_pat
                 "adapter_addresses": {"v2": override_v2},
             },
         )
-        assert r2.status_code == 200, r2.text
-        decoded2 = abi_decode(tuple_types, bytes.fromhex(r2.json()["calldata_hex"][2:])[4:])
-        for leg, swap in zip(plan.amm_legs, decoded2[4]):
-            expected = override_v2 if leg.pool_type == "v2" else adapters[leg.pool_type]
-            assert swap[0].lower() == expected.lower()
-
-        bad = await client.post(
-            "/v1/settlement/encode",
-            json={
-                "problem": prob.model_dump(),
-                "plan": plan.model_dump(),
-                "adapter_addresses": {"v2": "not-an-address"},
-            },
-        )
-        assert bad.status_code == 422
+        assert r2.status_code == 422
+        assert "per-request adapter_addresses are disabled" in r2.json()["detail"]
 
 
 def test_gateway_rejects_invalid_adapter_addresses_env(tmp_path: Path, monkeypatch):

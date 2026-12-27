@@ -17,6 +17,7 @@ def _sub(uid: int, hk: str, problem, plan, salt: str = "s") -> MinerSubmission:
     return MinerSubmission(
         uid=uid,
         hotkey=hk,
+        coldkey=f"ck_{uid}",
         commit_hash=c,
         commit_latency_ms=100.0,
         reveal_plan=plan,

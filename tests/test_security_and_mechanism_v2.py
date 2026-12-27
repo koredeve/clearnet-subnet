@@ -27,13 +27,13 @@ from scripts.run_validator import (
 )
 
 
-def _mk_sub(uid: int, prob, plan, coldkey: str = "", latency_ms: float = 100.0) -> MinerSubmission:
+def _mk_sub(uid: int, prob, plan, coldkey: str | None = None, latency_ms: float = 100.0) -> MinerSubmission:
     hk = create_ephemeral_keypair().ss58_address
     salt = f"s_{uid}"
     return MinerSubmission(
         uid=uid,
         hotkey=hk,
-        coldkey=coldkey,
+        coldkey=coldkey if coldkey is not None else f"ck_{uid}",
         commit_hash=compute_commitment(canonicalize_plan(plan), salt, hk, prob.round_id),
         commit_latency_ms=latency_ms,
         reveal_plan=plan,
@@ -141,23 +141,32 @@ def test_distinct_routing_group_variants_collapse_to_single_cluster_winner():
     assert sum(1 for d in res.details if d.uid in (1, 2, 3, 4, 5) and d.raw_score > 0.0) <= 1
 
 
-def test_lower_uid_copy_cannot_hijack_higher_uid_honest_miner():
-    """Exact copies at lower UIDs that commit later must NEVER steal weight or zero honest UID 10."""
+def test_exact_copy_cluster_has_deterministic_single_wta_winner():
+    """Exact copies collapse into one cluster: one deterministic winner, no amplification or dilution."""
     prob = generate_batch("uid_hijack", seed=101)
     plan = CowRingHybridSolver(n_chunks=8).solve(prob)
-    mech = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
-    res = mech.score_round(
+    subs = [
+        _mk_sub(1, prob, plan, coldkey="ck_attacker_1", latency_ms=300),
+        _mk_sub(2, prob, plan, coldkey="ck_attacker_2", latency_ms=301),
+        _mk_sub(10, prob, plan, coldkey="ck_honest_10", latency_ms=100),
+    ]
+    mech1 = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
+    res1 = mech1.score_round(prob, subs)
+    mech2 = IncentiveMechanism(baseline_solver_fn=BaselineGreedySolver().solve)
+    # Same submissions/hotkeys, different validator-local latencies: the deterministic
+    # winner must not change (latency is telemetry only, never a scoring input).
+    res2 = mech2.score_round(
         prob,
         [
-            _mk_sub(1, prob, plan, coldkey="ck_attacker_1", latency_ms=300),
-            _mk_sub(2, prob, plan, coldkey="ck_attacker_2", latency_ms=301),
-            _mk_sub(10, prob, plan, coldkey="ck_honest_10", latency_ms=100),
+            subs[0].model_copy(update={"commit_latency_ms": 10}),
+            subs[1].model_copy(update={"commit_latency_ms": 20}),
+            subs[2].model_copy(update={"commit_latency_ms": 50}),
         ],
     )
-    assert all(d.cluster_size == 3 for d in res.details)
-    assert res.weights[10] == pytest.approx(1.0, rel=1e-9)
-    assert res.weights[1] == 0.0
-    assert res.weights[2] == 0.0
+    assert all(d.cluster_size == 3 for d in res1.details)
+    assert sum(1 for d in res1.details if d.raw_score > 0.0) == 1
+    assert res1.weights == res2.weights
+    assert sum(res1.weights.values()) == pytest.approx(1.0, rel=1e-9)
 
 
 def test_ssrf_private_and_metadata_axons_blocked():

@@ -1,4 +1,4 @@
-"""ClearNet incentive mechanism: excess surplus, latency taper, Sybil penalty, EMA + slash."""
+"""ClearNet incentive mechanism: excess surplus, deterministic tie-break, Sybil penalty, EMA + slash."""
 
 from __future__ import annotations
 
@@ -27,10 +27,15 @@ U16_MAX = 65_535
 
 
 def _plan_strength(detail: "MinerScoreDetail", total_intents: int, best_excess: float) -> float:
-    """Pre-cluster base score: excess surplus x completeness^2 x convexity x latency."""
+    """Deterministic base score: excess surplus x completeness^2 x convexity.
+
+    Local validator-measured commit latency is deliberately excluded from scoring and
+    tie-breaks so independent validators produce bit-identical weights for the same
+    canonical problem and submissions. Latency remains an SLA/telemetry signal only.
+    """
     completeness = min(1.0, detail.filled_intents / total_intents)
     quality_mult = (detail.excess_surplus_usdc / best_excess) ** 6 if best_excess > 0 else 1.0
-    return detail.excess_surplus_usdc * (completeness**2) * quality_mult * detail.latency_multiplier
+    return detail.excess_surplus_usdc * (completeness**2) * quality_mult
 
 
 class MinerSubmission(BaseModel):
@@ -101,7 +106,8 @@ class IncentiveMechanism:
       clusters and then leave only the portfolio's survivor standing. Distinct coldkeys
       are not linkable on-chain, so a multi-coldkey Sybil coalition remains a documented
       limitation and is not solved by this cap.
-    - Latency taper: full multiplier up to target_latency_ms, linear taper to 0.5 at commit_sla_ms.
+    - Commit/reveal SLA timeouts are enforced, but local latency never affects weights;
+      consensus across independent validators requires deterministic scoring only.
     - Rolling EMA with multiplicative slash: rewards sustained surplus and rapidly zeroes cheaters.
     """
 
@@ -133,12 +139,22 @@ class IncentiveMechanism:
             return
         try:
             raw = json.loads(self.state_path.read_text(encoding="utf-8"))
-            self.ema_scores = {int(k): float(v) for k, v in (raw.get("ema_scores") or {}).items()}
-            self.last_hotkey_by_uid = {
-                int(k): str(v) for k, v in (raw.get("last_hotkey_by_uid") or {}).items()
-            }
-        except Exception:
-            pass
+            if not isinstance(raw, dict):
+                raise ValueError("state root must be a JSON object")
+            ema_raw = raw.get("ema_scores")
+            hk_raw = raw.get("last_hotkey_by_uid")
+            if ema_raw is None:
+                ema_raw = {}
+            if hk_raw is None:
+                hk_raw = {}
+            if not isinstance(ema_raw, dict) or not isinstance(hk_raw, dict):
+                raise ValueError("ema_scores and last_hotkey_by_uid must be JSON objects")
+            self.ema_scores = {int(k): float(v) for k, v in ema_raw.items()}
+            self.last_hotkey_by_uid = {int(k): str(v) for k, v in hk_raw.items()}
+        except Exception as exc:
+            # Fail closed: silently resetting EMA state on corruption would erase slashes
+            # and hotkey-rotation resets, or crash weight submission mid-round.
+            raise ValueError(f"invalid EMA state file {self.state_path}: {exc}") from exc
 
     def save_state(self) -> None:
         if self.state_path is None:
@@ -148,7 +164,9 @@ class IncentiveMechanism:
             "ema_scores": {str(k): v for k, v in sorted(self.ema_scores.items())},
             "last_hotkey_by_uid": {str(k): v for k, v in sorted(self.last_hotkey_by_uid.items())},
         }
-        self.state_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        tmp_path = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
+        tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        tmp_path.replace(self.state_path)
 
     def _latency_multiplier(self, latency_ms: float) -> float:
         if latency_ms <= self.target_latency_ms:
@@ -183,9 +201,26 @@ class IncentiveMechanism:
         plans_by_idx: dict[int, ExecutionPlan] = {}
         coldkeys_by_idx: dict[int, str] = {}
         tie_break_by_idx: dict[int, str] = {}
+        seen_uids: set[int] = set()
+        seen_hotkeys: set[str] = set()
 
         # Pass 1: hotkey-rotation EMA reset, SLA, commit-reveal, and deterministic plan verification
         for sub in submissions:
+            if sub.uid in seen_uids or sub.hotkey in seen_hotkeys:
+                details.append(
+                    MinerScoreDetail(
+                        uid=sub.uid,
+                        hotkey=sub.hotkey,
+                        coldkey=sub.coldkey,
+                        valid=False,
+                        slashed=True,
+                        reason="duplicate_uid_or_hotkey",
+                        commit_latency_ms=sub.commit_latency_ms,
+                    )
+                )
+                continue
+            seen_uids.add(sub.uid)
+            seen_hotkeys.add(sub.hotkey)
             prev_hk = self.last_hotkey_by_uid.get(sub.uid)
             if prev_hk and prev_hk != sub.hotkey:
                 self.ema_scores[sub.uid] = 0.0
@@ -228,6 +263,22 @@ class IncentiveMechanism:
                         valid=False,
                         slashed=True,
                         reason="commit_timeout",
+                        commit_latency_ms=sub.commit_latency_ms,
+                    )
+                )
+                continue
+
+            if not sub.coldkey:
+                # Fail closed: without a live coldkey the per-coldkey Sybil pre-cap cannot
+                # run, so an un-hydrated submission must never be paid.
+                details.append(
+                    MinerScoreDetail(
+                        uid=sub.uid,
+                        hotkey=sub.hotkey,
+                        coldkey=sub.coldkey,
+                        valid=False,
+                        slashed=True,
+                        reason="missing_coldkey",
                         commit_latency_ms=sub.commit_latency_ms,
                     )
                 )
@@ -352,7 +403,6 @@ class IncentiveMechanism:
                 ck_members,
                 key=lambda i: (
                     _plan_strength(details[i], total_it, pre_best_excess),
-                    -details[i].commit_latency_ms,
                     tie_break_by_idx.get(i, ""),
                     -details[i].uid,
                 ),
@@ -367,8 +417,8 @@ class IncentiveMechanism:
         # outcomes, followed by a winner-take-all cluster cap:
         #   * Every near-equivalent plan (exact copies, CoW-surplus redistribution,
         #     token-pair detours, chunking or pool-split variants) lands in one cluster.
-        #   * Exactly one member -- the highest base score (economics/quality/latency),
-        #     then deterministic tie-break -- receives the full cluster cap. Every
+        #   * Exactly one member -- the highest deterministic base score
+        #     (economics/quality), then hash tie-break -- receives the full cluster cap. Every
         #     other member receives 0. So an attacker cannot create multiple scoring
         #     representatives by submitting distinct routing-group variants, cannot
         #     dilute the winner, and cannot zero an honest winner unless the attacker's
@@ -448,14 +498,12 @@ class IncentiveMechanism:
                 details[idx].raw_score = base_scores[idx]
                 continue
 
-            # Winner-take-all across the whole cluster: one representative only.
-            # Best base score (quality/economics then latency taper), then earliest
-            # commit latency, then deterministic cryptographic tie-break.
+            # Winner-take-all across the whole cluster: one representative only,
+            # selected deterministically (base economics/quality, hash tie-break, UID).
             winner = max(
                 members,
                 key=lambda i: (
                     base_scores[i],
-                    -details[i].commit_latency_ms,
                     tie_break_by_idx.get(i, ""),
                     -details[i].uid,
                 ),
@@ -474,9 +522,19 @@ class IncentiveMechanism:
 
         # Pass 4: Round normalization & EMA + multiplicative slash update
         submitted_uids = {sub.uid for sub in submissions}
+        ema_processed: set[int] = set()
         for d in details:
+            if d.uid in ema_processed:
+                # Duplicate UID row: never apply two EMA updates in one round.
+                d.round_norm_score = 0.0
+                d.ema_score = self.ema_scores.get(d.uid, 0.0)
+                continue
+            ema_processed.add(d.uid)
             prev_ema = self.ema_scores.get(d.uid, 0.0)
-            if d.slashed:
+            if d.slashed or d.reason == "below_or_equal_baseline":
+                # Absent, slashed, and valid below-baseline submissions all decay at the
+                # same multiplicative rate; camping on a zero-scoring baseline plan must
+                # not preserve EMA faster than being absent.
                 new_ema = self._slashed_ema(prev_ema)
                 d.round_norm_score = 0.0
             else:
@@ -513,18 +571,43 @@ class IncentiveMechanism:
         return {uid: (v / total if v > 0.0 else 0.0) for uid, v in sorted(self.ema_scores.items())}
 
     def u16_weights(self) -> tuple[list[int], list[int]]:
-        """Convert normalized weights to Bittensor u16 integer weight vectors (sum <= 65535)."""
+        """Convert normalized weights to Bittensor u16 integer weight vectors.
+
+        Uses deterministic largest-remainder allocation so the vector sums to at
+        most 65535 for any number of positive-EMA UIDs (the old round-and-clamp
+        path could overflow when hundreds of UIDs each rounded up).
+        """
         norm = self.normalized_weights()
+        positives = [(uid, float(w)) for uid, w in sorted(norm.items()) if w > 0.0]
+        if not positives:
+            return [], []
+        scaled = [(uid, w * U16_MAX) for uid, w in positives]
+        floors: dict[int, int] = {uid: int(x) for uid, x in scaled}
+        total_floors = sum(floors.values())
+        if total_floors > U16_MAX:
+            # Defensive: guard against tiny float normalization overshoots.
+            excess = total_floors - U16_MAX
+            for uid, _ in sorted(scaled, key=lambda item: (-item[1], item[0])):
+                if excess <= 0:
+                    break
+                take = min(floors[uid], excess)
+                floors[uid] -= take
+                excess -= take
+        remaining = U16_MAX - sum(floors.values())
+        order = sorted(
+            scaled,
+            key=lambda item: (-(item[1] - int(item[1])), item[0]),
+        )
+        for uid, _ in order:
+            if remaining <= 0:
+                break
+            if floors[uid] < U16_MAX:
+                floors[uid] += 1
+                remaining -= 1
         uids: list[int] = []
         weights: list[int] = []
-        for uid, w in sorted(norm.items()):
-            w_u16 = int(round(w * U16_MAX))
-            if w_u16 > 0:
+        for uid in sorted(floors):
+            if floors[uid] > 0:
                 uids.append(uid)
-                weights.append(min(U16_MAX, w_u16))
-        total_w = sum(weights)
-        if total_w > U16_MAX and weights:
-            excess = total_w - U16_MAX
-            max_idx = max(range(len(weights)), key=lambda i: weights[i])
-            weights[max_idx] = max(1, weights[max_idx] - excess)
+                weights.append(floors[uid])
         return uids, weights

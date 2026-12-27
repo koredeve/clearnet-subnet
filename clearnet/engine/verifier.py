@@ -27,7 +27,12 @@ def raw_to_usdc_micro(amount_raw: int, decimals: int, price_usdc: float) -> int:
         return int(val.to_integral_value(rounding=ROUND_FLOOR))
 
 
-def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResult:
+def verify_plan(
+    problem: BatchProblem,
+    plan: ExecutionPlan,
+    *,
+    now_ts: int | None = None,
+) -> VerificationResult:
     """Verify an ExecutionPlan against a BatchProblem with strict per-intent conservation.
 
     Rules enforced:
@@ -122,7 +127,7 @@ def verify_plan(problem: BatchProblem, plan: ExecutionPlan) -> VerificationResul
                 intent,
                 chain_id=problem.chain_id,
                 verifying_contract=problem.verifying_contract,
-                now_ts=problem.timestamp,
+                now_ts=problem.timestamp if now_ts is None else now_ts,
                 token_addresses=problem.token_addresses,
             )
             if not sig_ok:

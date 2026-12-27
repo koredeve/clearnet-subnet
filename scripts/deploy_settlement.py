@@ -32,15 +32,19 @@ Broadcast:
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
-from typing import Any
+import tempfile
+from typing import Any, Iterator
 
+from eth_account import Account
 from eth_utils import is_address, keccak, to_checksum_address
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -202,9 +206,39 @@ def _run(cmd: list[str], *, cwd: Path | None = None) -> str:
     return proc.stdout
 
 
-def _derive_address(tool: str, private_key: str) -> str:
-    out = _run([tool, "wallet", "address", "--private-key", private_key]).strip()
-    return _checksum(out, "derived address")
+def _write_private_file(path: Path, text: str) -> None:
+    """Create a 0600 file without exposing its contents in argv or world-readable mode."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+@contextmanager
+def _ephemeral_signer_args(private_key: str) -> Iterator[list[str]]:
+    """Expose the signing key to Foundry only via a short-lived encrypted keystore.
+
+    Passing ``--private-key`` to ``forge``/``cast`` would leak the raw key in the
+    process argument list (visible to other local users / process monitors). Instead
+    write an ephemeral encrypted keystore + password file inside a 0700 temp dir and
+    pass only file paths; the directory is deleted as soon as execution finishes.
+    """
+    Account.from_key(private_key)  # validate key shape early
+    with tempfile.TemporaryDirectory(prefix="clearnet-signer-") as tmp:
+        root = Path(tmp)
+        try:
+            os.chmod(root, 0o700)
+        except OSError:
+            pass
+        password = secrets.token_urlsafe(32)
+        keystore_path = root / "keystore.json"
+        password_path = root / "password"
+        _write_private_file(keystore_path, json.dumps(Account.encrypt(private_key, password)))
+        _write_private_file(password_path, password)
+        yield ["--keystore", str(keystore_path), "--password-file", str(password_path)]
+
+
+def _derive_address(private_key: str) -> str:
+    return to_checksum_address(Account.from_key(private_key).address)
 
 
 def _chain_id(rpc_url: str) -> int:
@@ -217,7 +251,7 @@ def _forge_create(
     constructor_args: list[str],
     *,
     rpc_url: str,
-    private_key: str,
+    signer_args: list[str],
 ) -> tuple[str, str]:
     cmd = [
         _tool("forge"),
@@ -225,8 +259,7 @@ def _forge_create(
         "--broadcast",
         "--rpc-url",
         rpc_url,
-        "--private-key",
-        private_key,
+        *signer_args,
         source,
     ]
     if constructor_args:
@@ -245,7 +278,7 @@ def _cast_send(
     args: list[str],
     *,
     rpc_url: str,
-    private_key: str,
+    signer_args: list[str],
 ) -> str:
     cmd = [
         _tool("cast"),
@@ -253,8 +286,7 @@ def _cast_send(
         "--json",
         "--rpc-url",
         rpc_url,
-        "--private-key",
-        private_key,
+        *signer_args,
         contract,
         signature,
         *args,
@@ -282,11 +314,10 @@ def execute_deployment(
     chain_id: int | None,
     forge_build: bool = True,
 ) -> dict[str, Any]:
-    cast = _tool("cast")
     actual_chain_id = _chain_id(rpc_url)
     if chain_id is not None and int(chain_id) != actual_chain_id:
         raise ValueError(f"chain id mismatch: expected {chain_id}, RPC reports {actual_chain_id}")
-    deployer = _derive_address(cast, private_key)
+    deployer = _derive_address(private_key)
     if forge_build:
         _run([_tool("forge"), "build"], cwd=CONTRACTS_DIR)
 
@@ -296,86 +327,87 @@ def execute_deployment(
     output["mode"] = "execute"
     output["rpc_url_chain_id"] = actual_chain_id
 
-    settlement_addr, settlement_tx = _forge_create(
-        "src/ClearNetSettlement.sol:ClearNetSettlement",
-        [to_checksum_address(attester)],
-        rpc_url=rpc_url,
-        private_key=private_key,
-    )
-    output["settlement"] = settlement_addr
-    output["transactions"].append(
-        {"action": "deploy_settlement", "contract": settlement_addr, "tx_hash": settlement_tx}
-    )
-
-    adapter_addresses: dict[str, str] = {}
-    if "v2" in adapters:
-        sec = adapters["v2"]
-        addr, tx = _forge_create(
-            "src/amm/UniswapV2Adapter.sol:UniswapV2Adapter",
-            [sec["router"], sec["factory"]],
+    with _ephemeral_signer_args(private_key) as signer_args:
+        settlement_addr, settlement_tx = _forge_create(
+            "src/ClearNetSettlement.sol:ClearNetSettlement",
+            [to_checksum_address(attester)],
             rpc_url=rpc_url,
-            private_key=private_key,
+            signer_args=signer_args,
         )
-        adapter_addresses["v2"] = addr
-        output["transactions"].append({"action": "deploy_v2_adapter", "contract": addr, "tx_hash": tx})
-        for pool in sec["pools"]:
-            txh = _cast_send(
-                addr,
-                "setPool(bytes32,address)",
-                [pool["pool_hash"], pool["pair"]],
-                rpc_url=rpc_url,
-                private_key=private_key,
-            )
-            output["transactions"].append(
-                {"action": "register_v2_pool", "pool_id": pool["pool_id"], "tx_hash": txh}
-            )
-
-    if "v3" in adapters:
-        sec = adapters["v3"]
-        addr, tx = _forge_create(
-            "src/amm/UniswapV3Adapter.sol:UniswapV3Adapter",
-            [sec["router"], sec["factory"]],
-            rpc_url=rpc_url,
-            private_key=private_key,
+        output["settlement"] = settlement_addr
+        output["transactions"].append(
+            {"action": "deploy_settlement", "contract": settlement_addr, "tx_hash": settlement_tx}
         )
-        adapter_addresses["v3"] = addr
-        output["transactions"].append({"action": "deploy_v3_adapter", "contract": addr, "tx_hash": tx})
-        for pool in sec["pools"]:
-            txh = _cast_send(
-                addr,
-                "setPool(bytes32,address,uint24)",
-                [pool["pool_hash"], pool["pool"], str(pool["fee"])],
-                rpc_url=rpc_url,
-                private_key=private_key,
-            )
-            output["transactions"].append(
-                {"action": "register_v3_pool", "pool_id": pool["pool_id"], "tx_hash": txh}
-            )
 
-    if "curve" in adapters:
-        sec = adapters["curve"]
-        addr, tx = _forge_create(
-            "src/amm/CurveAdapter.sol:CurveAdapter",
-            [],
-            rpc_url=rpc_url,
-            private_key=private_key,
-        )
-        adapter_addresses["curve"] = addr
-        output["transactions"].append({"action": "deploy_curve_adapter", "contract": addr, "tx_hash": tx})
-        for pool in sec["pools"]:
-            txh = _cast_send(
-                addr,
-                "setPool(bytes32,address)",
-                [pool["pool_hash"], pool["pool"]],
+        adapter_addresses: dict[str, str] = {}
+        if "v2" in adapters:
+            sec = adapters["v2"]
+            addr, tx = _forge_create(
+                "src/amm/UniswapV2Adapter.sol:UniswapV2Adapter",
+                [sec["router"], sec["factory"]],
                 rpc_url=rpc_url,
-                private_key=private_key,
+                signer_args=signer_args,
             )
-            output["transactions"].append(
-                {"action": "register_curve_pool", "pool_id": pool["pool_id"], "tx_hash": txh}
-            )
+            adapter_addresses["v2"] = addr
+            output["transactions"].append({"action": "deploy_v2_adapter", "contract": addr, "tx_hash": tx})
+            for pool in sec["pools"]:
+                txh = _cast_send(
+                    addr,
+                    "setPool(bytes32,address)",
+                    [pool["pool_hash"], pool["pair"]],
+                    rpc_url=rpc_url,
+                    signer_args=signer_args,
+                )
+                output["transactions"].append(
+                    {"action": "register_v2_pool", "pool_id": pool["pool_id"], "tx_hash": txh}
+                )
 
-    output["adapter_addresses"] = adapter_addresses
-    return output
+        if "v3" in adapters:
+            sec = adapters["v3"]
+            addr, tx = _forge_create(
+                "src/amm/UniswapV3Adapter.sol:UniswapV3Adapter",
+                [sec["router"], sec["factory"]],
+                rpc_url=rpc_url,
+                signer_args=signer_args,
+            )
+            adapter_addresses["v3"] = addr
+            output["transactions"].append({"action": "deploy_v3_adapter", "contract": addr, "tx_hash": tx})
+            for pool in sec["pools"]:
+                txh = _cast_send(
+                    addr,
+                    "setPool(bytes32,address,uint24)",
+                    [pool["pool_hash"], pool["pool"], str(pool["fee"])],
+                    rpc_url=rpc_url,
+                    signer_args=signer_args,
+                )
+                output["transactions"].append(
+                    {"action": "register_v3_pool", "pool_id": pool["pool_id"], "tx_hash": txh}
+                )
+
+        if "curve" in adapters:
+            sec = adapters["curve"]
+            addr, tx = _forge_create(
+                "src/amm/CurveAdapter.sol:CurveAdapter",
+                [],
+                rpc_url=rpc_url,
+                signer_args=signer_args,
+            )
+            adapter_addresses["curve"] = addr
+            output["transactions"].append({"action": "deploy_curve_adapter", "contract": addr, "tx_hash": tx})
+            for pool in sec["pools"]:
+                txh = _cast_send(
+                    addr,
+                    "setPool(bytes32,address)",
+                    [pool["pool_hash"], pool["pool"]],
+                    rpc_url=rpc_url,
+                    signer_args=signer_args,
+                )
+                output["transactions"].append(
+                    {"action": "register_curve_pool", "pool_id": pool["pool_id"], "tx_hash": txh}
+                )
+
+        output["adapter_addresses"] = adapter_addresses
+        return output
 
 
 def main() -> None:
@@ -400,7 +432,7 @@ def main() -> None:
         if not attester:
             attester_key = os.environ.get("CLEARNET_SETTLEMENT_ATTESTER_KEY") or ""
             if attester_key:
-                attester = _derive_address(_tool("cast"), attester_key)
+                attester = _derive_address(attester_key)
         if not args.execute:
             # Dry-run can still show planned constructor args if attester is supplied/derivable.
             if not attester:
@@ -409,7 +441,7 @@ def main() -> None:
                 )
             deployer = None
             if args.private_key:
-                deployer = _derive_address(_tool("cast"), args.private_key)
+                deployer = _derive_address(args.private_key)
             plan = build_deployment_plan(attester, adapters, chain_id=args.chain_id, deployer=deployer)
             print(json.dumps(plan, indent=2))
             return

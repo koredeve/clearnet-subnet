@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 from pathlib import Path
+import threading
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterator
+
+try:  # POSIX advisory file locking for multi-worker replay-journal safety
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback uses in-process lock only
+    fcntl = None  # type: ignore[assignment]
 
 from eth_account import Account
 from eth_account.messages import SignableMessage, encode_typed_data
@@ -188,47 +196,128 @@ def verify_intent_eip712(
 
 
 class NonceReplayGuard:
-    """Stateful replay protection keyed by (chain_id, verifying_contract, signer, nonce)."""
+    """Stateful replay protection keyed by (chain_id, verifying_contract, signer, nonce).
 
-    def __init__(self, state_path: Path | str | None = None) -> None:
+    When ``state_path`` is provided the journal is shared safely across worker
+    processes: every read-modify-write takes an exclusive ``flock`` on a sibling
+    lock file, reloads the on-disk state, and atomically persists both consumed
+    nonces and short-lived in-flight reservations. A reservation is persisted with
+    a lease so another worker cannot replay the same signed batch while the first
+    worker is encoding it; if a worker crashes, the lease expires instead of
+    permanently locking the user's nonce.
+    """
+
+    DEFAULT_LEASE_S = 60.0
+
+    def __init__(
+        self,
+        state_path: Path | str | None = None,
+        lease_s: float = DEFAULT_LEASE_S,
+    ) -> None:
         self.state_path = Path(state_path) if state_path is not None else None
+        self.lease_s = float(lease_s)
         self._used: set[str] = set()
-        # Nonces reserved by an in-flight solve request (blocks concurrent replay races).
-        self._inflight: set[str] = set()
-        self.load()
+        self._inflight: dict[str, float] = {}
+        self._thread_lock = threading.RLock()
+        if self.state_path is not None and self.state_path.exists():
+            self.load()
 
     @staticmethod
     def _key(chain_id: int, verifying_contract: str, signer: str, nonce: int) -> str:
         return f"{int(chain_id)}:{verifying_contract.lower()}:{signer.lower()}:{int(nonce)}"
 
-    def load(self) -> None:
+    @contextlib.contextmanager
+    def _locked(self) -> Iterator[None]:
+        with self._thread_lock:
+            if self.state_path is None:
+                yield
+                return
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            lock_path = self.state_path.with_suffix(self.state_path.suffix + ".lock")
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                if fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                yield
+            finally:
+                if fcntl is not None:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                os.close(fd)
+
+    def _load_locked(self) -> None:
         if self.state_path is None or not self.state_path.exists():
             return
         try:
             data = json.loads(self.state_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("state root must be a JSON object")
             used = data.get("used_nonces")
             if not isinstance(used, list):
                 raise ValueError("used_nonces must be a list")
+            raw_inflight = data.get("inflight_nonces", {})
+            if raw_inflight is None:
+                raw_inflight = {}
+            if not isinstance(raw_inflight, dict):
+                raise ValueError("inflight_nonces must be an object")
+            now = time.time()
+            inflight: dict[str, float] = {}
+            for key, expiry in raw_inflight.items():
+                if (
+                    not isinstance(key, str)
+                    or isinstance(expiry, bool)
+                    or not isinstance(expiry, (int, float))
+                ):
+                    raise ValueError("inflight_nonces must map nonce keys to expiry timestamps")
+                if float(expiry) > now:
+                    inflight[key] = float(expiry)
             self._used = {str(x) for x in used}
+            self._inflight = inflight
         except Exception as exc:
             # Fail closed: a corrupt replay journal must never silently reset to empty.
             raise ValueError(f"invalid nonce replay state file {self.state_path}: {exc}") from exc
 
-    def save(self) -> None:
+    def _prune_locked(self) -> None:
+        now = time.time()
+        if self._inflight:
+            self._inflight = {k: exp for k, exp in self._inflight.items() if exp > now}
+
+    def _save_locked(self) -> None:
         if self.state_path is None:
             return
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        payload = {
+            "used_nonces": sorted(self._used),
+            "inflight_nonces": {
+                k: exp for k, exp in sorted(self._inflight.items()) if exp > now
+            },
+        }
         tmp_path = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
-        tmp_path.write_text(
-            json.dumps({"used_nonces": sorted(self._used)}, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         tmp_path.replace(self.state_path)
+
+    def load(self) -> None:
+        if self.state_path is None or not self.state_path.exists():
+            return
+        with self._locked():
+            self._load_locked()
+
+    def save(self) -> None:
+        if self.state_path is None:
+            return
+        with self._locked():
+            self._prune_locked()
+            self._save_locked()
 
     def _batch_keys(self, problem: "BatchProblem") -> list[tuple[str, str]]:
         out: list[tuple[str, str]] = []
         for it in problem.intents:
-            if it.signer and it.nonce is not None:
+            # Unsigned intents with an arbitrary signer/nonce must never reserve or
+            # consume a victim's nonce: only cryptographically signed intents count.
+            if it.signer and it.nonce is not None and it.signature:
                 out.append(
                     (
                         it.intent_id,
@@ -237,27 +326,43 @@ class NonceReplayGuard:
                 )
         return out
 
-    def check_batch(self, problem: "BatchProblem") -> tuple[bool, str]:
-        """Ensure no signed intent in BatchProblem reuses a consumed, reserved, or in-batch nonce."""
+    def _check_batch_locked(self, problem: "BatchProblem") -> tuple[bool, str]:
+        now = time.time()
         batch_keys: set[str] = set()
         for iid, k in self._batch_keys(problem):
             if k in self._used:
                 return False, f"nonce_already_consumed:{iid}"
-            if k in self._inflight:
+            if k in self._inflight and self._inflight[k] > now:
                 return False, f"nonce_in_flight:{iid}"
             if k in batch_keys:
                 return False, f"duplicate_batch_nonce:{iid}"
             batch_keys.add(k)
         return True, "ok"
 
+    def check_batch(self, problem: "BatchProblem") -> tuple[bool, str]:
+        """Ensure no signed intent in BatchProblem reuses a consumed, reserved, or in-batch nonce."""
+        with self._locked():
+            if self.state_path is not None and self.state_path.exists():
+                self._load_locked()
+            self._prune_locked()
+            return self._check_batch_locked(problem)
+
     def reserve_batch(self, problem: "BatchProblem") -> tuple[bool, str]:
         """Atomically check and reserve all signed intent nonces for an in-flight request."""
-        ok, reason = self.check_batch(problem)
-        if not ok:
-            return False, reason
-        for _, k in self._batch_keys(problem):
-            self._inflight.add(k)
-        return True, "ok"
+        with self._locked():
+            if self.state_path is not None and self.state_path.exists():
+                self._load_locked()
+            self._prune_locked()
+            ok, reason = self._check_batch_locked(problem)
+            if not ok:
+                return False, reason
+            keys = self._batch_keys(problem)
+            expiry = time.time() + self.lease_s
+            for _, k in keys:
+                self._inflight[k] = expiry
+            if self.state_path is not None and keys:
+                self._save_locked()
+            return True, "ok"
 
     def commit_reserved(
         self,
@@ -265,20 +370,34 @@ class NonceReplayGuard:
         filled_intent_ids: set[str],
     ) -> None:
         """Persist filled nonces as consumed and release this batch's in-flight reservations."""
-        changed = False
-        for iid, k in self._batch_keys(problem):
-            if iid in filled_intent_ids and k not in self._used:
-                self._used.add(k)
-                changed = True
-        for _, k in self._batch_keys(problem):
-            self._inflight.discard(k)
-        if changed:
-            self.save()
+        with self._locked():
+            if self.state_path is not None and self.state_path.exists():
+                self._load_locked()
+            self._prune_locked()
+            changed = False
+            for iid, k in self._batch_keys(problem):
+                if iid in filled_intent_ids and k not in self._used:
+                    self._used.add(k)
+                    changed = True
+                if k in self._inflight:
+                    del self._inflight[k]
+                    changed = True
+            if self.state_path is not None and changed:
+                self._save_locked()
 
     def release_reserved(self, problem: "BatchProblem") -> None:
         """Release in-flight reservations after a failed/non-settling request."""
-        for _, k in self._batch_keys(problem):
-            self._inflight.discard(k)
+        with self._locked():
+            if self.state_path is not None and self.state_path.exists():
+                self._load_locked()
+            self._prune_locked()
+            changed = False
+            for _, k in self._batch_keys(problem):
+                if k in self._inflight:
+                    del self._inflight[k]
+                    changed = True
+            if self.state_path is not None and changed:
+                self._save_locked()
 
     def mark_consumed(
         self,
@@ -286,12 +405,21 @@ class NonceReplayGuard:
         filled_intent_ids: set[str],
     ) -> None:
         """Mark all filled signed intent nonces in BatchProblem as consumed."""
-        changed = False
-        for it in problem.intents:
-            if it.intent_id in filled_intent_ids and it.signer and it.nonce is not None:
-                k = self._key(problem.chain_id, problem.verifying_contract, it.signer, it.nonce)
-                if k not in self._used:
-                    self._used.add(k)
-                    changed = True
-        if changed:
-            self.save()
+        with self._locked():
+            if self.state_path is not None and self.state_path.exists():
+                self._load_locked()
+            self._prune_locked()
+            changed = False
+            for it in problem.intents:
+                if (
+                    it.intent_id in filled_intent_ids
+                    and it.signer
+                    and it.nonce is not None
+                    and it.signature
+                ):
+                    k = self._key(problem.chain_id, problem.verifying_contract, it.signer, it.nonce)
+                    if k not in self._used:
+                        self._used.add(k)
+                        changed = True
+            if self.state_path is not None and changed:
+                self._save_locked()

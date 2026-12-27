@@ -7,7 +7,9 @@ import asyncio
 import ipaddress
 from pathlib import Path
 import sys
+import time
 from typing import Any
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -64,6 +66,13 @@ def is_safe_public_axon_ip(ip_str: str) -> bool:
 
 
 def parse_miners(spec: str) -> list[MinerEndpoint]:
+    """Parse operator-supplied --miners entries (trusted explicit override, not metagraph data).
+
+    URLs must be plain http(s) origins; arbitrary schemes, credentials, queries, and
+    fragments are rejected. Loopback/private hosts are allowed here only because they
+    come from the trusted local CLI operator (metagraph discovery separately enforces
+    public-IP SSRF filtering).
+    """
     endpoints: list[MinerEndpoint] = []
     for raw in spec.split(","):
         item = raw.strip()
@@ -73,6 +82,16 @@ def parse_miners(spec: str) -> list[MinerEndpoint]:
         if len(parts) != 4:
             raise ValueError(f"Invalid miner spec '{item}'. Expected uid:hotkey:name:url")
         uid_s, hotkey, name, url = parts
+        parsed = urlparse(url)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(f"Invalid miner URL '{url}': expected http(s)://host[:port]")
         endpoints.append(MinerEndpoint(uid=int(uid_s), hotkey=hotkey, name=name, base_url=url))
     return endpoints
 
@@ -81,21 +100,52 @@ def hydrate_miner_coldkeys(
     miners: list[MinerEndpoint],
     neurons: list[Any],
 ) -> list[MinerEndpoint]:
-    """Fill missing explicit --miners coldkeys from the live metagraph by hotkey match."""
+    """Refresh explicit --miners coldkeys from the live metagraph by hotkey match."""
     coldkey_by_hotkey = {
         n.hotkey: n.coldkey for n in neurons if getattr(n, "hotkey", "") and getattr(n, "coldkey", "")
     }
     for m in miners:
-        if not m.coldkey and m.hotkey in coldkey_by_hotkey:
+        if m.hotkey in coldkey_by_hotkey:
             m.coldkey = coldkey_by_hotkey[m.hotkey]
     return miners
+
+
+def hydrate_explicit_miners_or_fail(
+    chain: ChainClient,
+    miners: list[MinerEndpoint],
+    *,
+    max_attempts: int = 3,
+    backoff_s: float = 1.0,
+) -> list[MinerEndpoint]:
+    """Fail closed when explicit --miners cannot be hydrated with live coldkeys."""
+    last_err: Exception | None = None
+    for attempt in range(max(1, max_attempts)):
+        try:
+            neurons = chain.get_metagraph_neurons()
+            hydrate_miner_coldkeys(miners, neurons)
+            missing = [m.uid for m in miners if not m.coldkey]
+            if not missing:
+                return miners
+            last_err = RuntimeError(f"metagraph has no coldkey for miner UIDs {missing}")
+        except Exception as exc:
+            last_err = exc
+        if attempt + 1 < max_attempts:
+            time.sleep(backoff_s * (attempt + 1))
+    raise RuntimeError(f"failed to hydrate explicit miner coldkeys from metagraph: {last_err}")
 
 
 def discover_miners_from_metagraph(
     chain: ChainClient,
     nat_loopback_ip: str = "",
+    nat_loopback_ports: set[int] | None = None,
 ) -> list[MinerEndpoint]:
-    """Permissionlessly discover active miners with published Axon IP:port from live metagraph."""
+    """Permissionlessly discover active miners with published Axon IP:port from live metagraph.
+
+    Only ports explicitly listed in `nat_loopback_ports` may be rewritten to 127.0.0.1 when a
+    neuron advertises the validator's own public NAT IP. A malicious neuron cannot use that IP
+    with an arbitrary port to make the validator POST to local services (SSRF).
+    """
+    allowed_loopback_ports = set(nat_loopback_ports or ())
     own_hk = ""
     try:
         own_hk = chain.wallet.hotkeypub.ss58_address
@@ -110,7 +160,16 @@ def discover_miners_from_metagraph(
             continue
         if not is_safe_public_axon_ip(n.axon_ip):
             continue
-        host = "127.0.0.1" if (nat_loopback_ip and n.axon_ip == nat_loopback_ip) else n.axon_ip
+        coldkey = getattr(n, "coldkey", "")
+        if not coldkey:
+            # Fail closed: without a coldkey the per-coldkey Sybil pre-cap cannot apply.
+            continue
+        if nat_loopback_ip and n.axon_ip == nat_loopback_ip:
+            if n.axon_port not in allowed_loopback_ports:
+                continue
+            host = "127.0.0.1"
+        else:
+            host = n.axon_ip
         url = f"http://{host}:{n.axon_port}"
         endpoints.append(
             MinerEndpoint(
@@ -118,10 +177,23 @@ def discover_miners_from_metagraph(
                 hotkey=n.hotkey,
                 name=f"uid_{n.uid}",
                 base_url=url,
-                coldkey=n.coldkey,
+                coldkey=coldkey,
             )
         )
     return endpoints
+
+
+def parse_port_set(spec: str) -> set[int]:
+    ports: set[int] = set()
+    for raw in spec.split(","):
+        item = raw.strip()
+        if not item:
+            continue
+        port = int(item)
+        if port < 1 or port > 65535:
+            raise ValueError(f"invalid port {port}; expected 1..65535")
+        ports.add(port)
+    return ports
 
 
 async def main() -> None:
@@ -141,6 +213,7 @@ async def main() -> None:
     parser.add_argument("--live-weights", action="store_true", help="Submit real SetWeights extrinsics on-chain")
     parser.add_argument("--live-prices", action="store_true", help="Use CoinGecko spot prices (local/dry-run netuid=0 only)")
     parser.add_argument("--nat-loopback-ip", default="", help="Optional local NAT public IP to route to 127.0.0.1 after metagraph discovery")
+    parser.add_argument("--nat-loopback-ports", default="", help="Comma-separated local miner ports allowed to map --nat-loopback-ip to 127.0.0.1 (required when --nat-loopback-ip is set)")
     parser.add_argument("--telemetry", default="data/rounds.jsonl")
     parser.add_argument("--state-file", default="data/validator_ema_state.json", help="Persistent EMA & hotkey state path")
     parser.add_argument("--base-seed", type=int, default=2026_1224)
@@ -148,6 +221,14 @@ async def main() -> None:
 
     if args.live_prices and args.netuid > 0:
         parser.error("--live-prices cannot be used with live --netuid > 0; canonical chain prices are mandatory for validator consensus.")
+
+    nat_loopback_ip = args.nat_loopback_ip.strip()
+    try:
+        nat_loopback_ports = parse_port_set(args.nat_loopback_ports)
+    except ValueError as exc:
+        parser.error(f"--nat-loopback-ports: {exc}")
+    if nat_loopback_ip and not nat_loopback_ports:
+        parser.error("--nat-loopback-ip requires --nat-loopback-ports (comma-separated local miner ports)")
 
     dry_run = (not args.live_weights) or args.netuid <= 0
     chain = ChainClient(
@@ -163,11 +244,15 @@ async def main() -> None:
         miners = parse_miners(args.miners)
         if args.netuid > 0:
             try:
-                hydrate_miner_coldkeys(miners, chain.get_metagraph_neurons())
-            except Exception:
-                pass
+                hydrate_explicit_miners_or_fail(chain, miners)
+            except Exception as exc:
+                raise SystemExit(str(exc)) from exc
     elif args.netuid > 0:
-        miners = discover_miners_from_metagraph(chain, nat_loopback_ip=args.nat_loopback_ip.strip())
+        miners = discover_miners_from_metagraph(
+            chain,
+            nat_loopback_ip=nat_loopback_ip,
+            nat_loopback_ports=nat_loopback_ports,
+        )
         print(f"Auto-discovered {len(miners)} axon-serving miners from {args.network} NetUID {args.netuid}")
     else:
         miners = []
@@ -213,11 +298,30 @@ async def main() -> None:
                 print(f"[{round_id}] waiting for next {args.epoch_blocks}-block chain epoch...")
                 await asyncio.sleep(args.interval)
                 continue
-            if not explicit_miners and idx > 0:
-                refreshed = discover_miners_from_metagraph(chain, nat_loopback_ip=args.nat_loopback_ip.strip())
-                if refreshed:
-                    validator.miners = refreshed
             last_epoch_blk = epoch_blk
+            if explicit_miners:
+                try:
+                    hydrate_explicit_miners_or_fail(chain, miners, max_attempts=1, backoff_s=0.0)
+                except Exception as exc:
+                    print(f"[{round_id}] skipping epoch: {exc}")
+                    await asyncio.sleep(args.interval)
+                    continue
+            elif idx > 0:
+                try:
+                    refreshed = discover_miners_from_metagraph(
+                        chain,
+                        nat_loopback_ip=nat_loopback_ip,
+                        nat_loopback_ports=nat_loopback_ports,
+                    )
+                except Exception as exc:
+                    print(f"[{round_id}] skipping epoch: metagraph discovery failed: {exc}")
+                    await asyncio.sleep(args.interval)
+                    continue
+                if not refreshed:
+                    print(f"[{round_id}] skipping epoch: no valid axon-serving miners discovered")
+                    await asyncio.sleep(args.interval)
+                    continue
+                validator.miners = refreshed
             block_ref = epoch_blk
             epoch_prices = prices if prices is not None else canonical_epoch_prices(seed)
         else:

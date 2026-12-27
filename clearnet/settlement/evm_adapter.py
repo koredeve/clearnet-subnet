@@ -272,12 +272,22 @@ def encode_settle_batch_calldata(
     adapter_addresses: dict[str, str] | None = None,
     attester_private_key: str | None = None,
     attestation: bytes | None = None,
+    now_ts: int | None = None,
 ) -> SettlementBundle:
     """Encode an ExecutionPlan into attested ABI calldata for ClearNetSettlement.settleBatch.
 
     Requires either `attester_private_key` (signs the exact batch digest) or a precomputed
     65-byte `attestation`. Unsigned calldata is never emitted because the contract rejects it.
+    When `now_ts` is provided, every filled intent deadline is checked against that timestamp
+    (gateway callers pass current wall-clock time so caller-supplied problem timestamps cannot
+    revive expired intents).
     """
+    if now_ts is not None:
+        intent_by_id = {it.intent_id: it for it in problem.intents}
+        for fill in plan.fills:
+            it = intent_by_id.get(fill.intent_id)
+            if it is not None and it.deadline is not None and int(it.deadline) < int(now_ts):
+                raise ValueError(f"expired intent deadline: {it.intent_id}")
     (filled_tuples, signatures, fills_call, amm_swaps, digests) = _prepare_settlement_arrays(
         problem, plan, adapter_addresses=adapter_addresses
     )

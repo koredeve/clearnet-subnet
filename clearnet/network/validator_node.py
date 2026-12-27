@@ -60,6 +60,7 @@ class ValidatorEngine:
         verify_signatures: bool = True,
         validator_hotkey: str | None = None,
         validator_signer: Callable[[bytes], str] | None = None,
+        max_response_bytes: int = 1_000_000,
     ) -> None:
         self.miners = miners
         self.mechanism = mechanism or IncentiveMechanism(
@@ -74,6 +75,32 @@ class ValidatorEngine:
         self.verify_signatures = verify_signatures
         self.validator_hotkey = validator_hotkey
         self.validator_signer = validator_signer
+        self.max_response_bytes = int(max_response_bytes)
+
+    async def _post_json_limited(
+        self,
+        client: httpx.AsyncClient,
+        path: str,
+        payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, Any]:
+        """POST JSON and parse at most max_response_bytes; malformed/oversized returns None."""
+        try:
+            async with client.stream("POST", path, json=payload, headers=headers) as resp:
+                status = resp.status_code
+                if status != 200:
+                    return status, None
+                total = 0
+                chunks: list[bytes] = []
+                async for chunk in resp.aiter_bytes():
+                    total += len(chunk)
+                    if total > self.max_response_bytes:
+                        return status, None
+                    chunks.append(chunk)
+            data = json.loads(b"".join(chunks).decode("utf-8"))
+            return status, data
+        except (httpx.HTTPError, ValueError, UnicodeDecodeError):
+            return 0, None
 
     def _auth_headers(self, path: str, round_id: str, p_hash: str) -> dict[str, str]:
         if not self.validator_hotkey or self.validator_signer is None:
@@ -102,11 +129,15 @@ class ValidatorEngine:
                 transport=miner.transport,
                 timeout=self.commit_timeout_s,
             ) as client:
-                resp = await client.post("/v1/commit", json=payload, headers=headers)
+                status, data = await self._post_json_limited(
+                    client, "/v1/commit", payload, headers=headers
+                )
             latency_ms = (time.perf_counter() - t0) * 1000.0
-            if resp.status_code != 200:
+            if status != 200 or not isinstance(data, dict):
                 return miner, None, latency_ms, False
-            data = resp.json()
+            required = ("problem_hash", "hotkey", "commitment", "signature")
+            if not all(isinstance(data.get(key), str) and data.get(key) for key in required):
+                return miner, None, latency_ms, False
             sig_ok = data.get("problem_hash") == p_hash
             if sig_ok and self.verify_signatures:
                 msg = build_commit_sign_bytes(problem.round_id, data["hotkey"], data["commitment"], p_hash)
@@ -132,23 +163,34 @@ class ValidatorEngine:
                 transport=miner.transport,
                 timeout=self.reveal_timeout_s,
             ) as client:
-                resp = await client.post(
+                status, data = await self._post_json_limited(
+                    client,
                     "/v1/reveal",
-                    json={"round_id": round_id, "problem_hash": p_hash},
+                    {"round_id": round_id, "problem_hash": p_hash},
                     headers=headers,
                 )
             latency_ms = (time.perf_counter() - t0) * 1000.0
-            if resp.status_code != 200:
+            if status != 200 or not isinstance(data, dict):
                 return miner, None, None, latency_ms, False
-            data = resp.json()
-            plan = ExecutionPlan.model_validate(data["plan"])
-            salt = str(data["salt"])
+            plan_raw = data.get("plan")
+            salt_raw = data.get("salt")
+            hotkey_raw = data.get("hotkey")
+            sig_raw = data.get("signature")
+            if (
+                not isinstance(plan_raw, dict)
+                or not isinstance(salt_raw, str)
+                or not isinstance(hotkey_raw, str)
+                or not isinstance(sig_raw, str)
+            ):
+                return miner, None, None, latency_ms, False
+            plan = ExecutionPlan.model_validate(plan_raw)
+            salt = salt_raw
             sig_ok = data.get("problem_hash") == p_hash
             if sig_ok and self.verify_signatures:
                 canon = canonicalize_plan(plan)
-                msg = build_reveal_sign_bytes(round_id, data["hotkey"], salt, canon, p_hash)
-                sig_ok = (data["hotkey"] == miner.hotkey) and verify_signature(
-                    miner.hotkey, msg, data["signature"]
+                msg = build_reveal_sign_bytes(round_id, hotkey_raw, salt, canon, p_hash)
+                sig_ok = (hotkey_raw == miner.hotkey) and verify_signature(
+                    miner.hotkey, msg, sig_raw
                 )
             return miner, plan, salt, latency_ms, sig_ok
         except Exception:

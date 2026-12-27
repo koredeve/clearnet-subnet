@@ -33,11 +33,12 @@ from clearnet.solvers.cow_hybrid_solver import CowRingHybridSolver
 from clearnet.solvers.split_solver import MultiPoolSplitSolver
 
 
-def _sub(uid: int, hk: str, problem, plan, salt: str = "salt", lat_ms: float = 200.0) -> MinerSubmission:
+def _sub(uid: int, hk: str, problem, plan, salt: str = "salt", lat_ms: float = 200.0, coldkey: str | None = None) -> MinerSubmission:
     commit = compute_commitment(canonicalize_plan(plan), salt, hk, problem.round_id)
     return MinerSubmission(
         uid=uid,
         hotkey=hk,
+        coldkey=coldkey if coldkey is not None else f"ck_{uid}",
         commit_hash=commit,
         commit_latency_ms=lat_ms,
         reveal_plan=plan,

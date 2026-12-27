@@ -21,6 +21,7 @@ from clearnet.chain.subtensor import create_ephemeral_keypair, sign_message
 from clearnet.engine.generator import fetch_live_spot_prices, generate_batch
 from clearnet.engine.types import BatchProblem, ExecutionPlan, VerificationResult
 from clearnet.engine.verifier import USDC_MICRO, raw_to_usdc_micro, verify_plan
+from clearnet.network.http_limits import BodySizeLimitMiddleware
 from clearnet.network.miner_server import create_miner_app, install_safe_validation_handler
 from clearnet.network.validator_node import MinerEndpoint, ValidatorEngine
 from clearnet.scoring.mechanism import IncentiveMechanism
@@ -98,10 +99,20 @@ def _normalize_adapter_addresses(raw: dict[str, str] | None) -> dict[str, str]:
     return out
 
 
-def _read_jsonl(path: Path, limit: int = 50) -> list[dict[str, Any]]:
+def _read_jsonl(path: Path, limit: int = 50, max_bytes: int = 8_000_000) -> list[dict[str, Any]]:
+    """Read only the tail of a JSONL telemetry file so telemetry cannot grow into a DoS."""
     if not path.exists():
         return []
-    lines = path.read_text(encoding="utf-8").strip().splitlines()
+    with path.open("rb") as fh:
+        fh.seek(0, 2)
+        size = fh.tell()
+        start = max(0, size - max_bytes)
+        fh.seek(start)
+        raw = fh.read()
+    lines = raw.decode("utf-8", errors="ignore").splitlines()
+    if start > 0 and lines:
+        # Drop a potentially partial first line from the middle of a record.
+        lines = lines[1:]
     out: list[dict[str, Any]] = []
     for line in lines[-limit:]:
         if not line:
@@ -111,6 +122,26 @@ def _read_jsonl(path: Path, limit: int = 50) -> list[dict[str, Any]]:
         except json.JSONDecodeError:
             continue
     return out
+
+
+def _initial_round_counter(path: Path) -> int:
+    """Resume demo round numbering from telemetry without the old 500-row cap bug."""
+    rows = _read_jsonl(path, limit=1)
+    if rows:
+        round_id = str(rows[-1].get("round_id", ""))
+        if round_id.startswith("round_"):
+            suffix = round_id[len("round_"):]
+            if suffix.isdigit():
+                return int(suffix)
+    if not path.exists():
+        return 0
+    # Fallback for legacy/non-standard telemetry: count non-empty lines streaming.
+    count = 0
+    with path.open("rb") as fh:
+        for line in fh:
+            if line.strip():
+                count += 1
+    return count
 
 
 def _build_topology_payload(
@@ -226,6 +257,7 @@ def create_gateway_app(
 ) -> FastAPI:
     app = FastAPI(title="ClearNet Consumer Gateway", version="0.2.0")
     install_safe_validation_handler(app)
+    app.add_middleware(BodySizeLimitMiddleware, max_body_bytes=2_000_000)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
@@ -270,6 +302,7 @@ def create_gateway_app(
         "round_counter": 0,
         "latest_topology": None,
     }
+    demo_lock = asyncio.Lock()
 
     def _get_validator() -> ValidatorEngine:
         if state["validator"] is None:
@@ -300,8 +333,7 @@ def create_gateway_app(
                 telemetry_path=t_path,
                 verify_signatures=True,
             )
-            existing = _read_jsonl(t_path, limit=500)
-            state["round_counter"] = len(existing)
+            state["round_counter"] = _initial_round_counter(t_path)
         return state["validator"]
 
     def _get_prices() -> dict[str, float]:
@@ -318,7 +350,8 @@ def create_gateway_app(
                 d["solver_name"] = names.get(int(d.get("uid", -1)), f"uid_{d.get('uid')}")
         return row
 
-    rate_windows: dict[str, deque[float]] = defaultdict(deque)
+    rate_windows: dict[str, deque[float]] = {}
+    max_rate_keys = 4096
 
     def _enforce_api_key(request: Request) -> None:
         if not configured_api_key:
@@ -330,7 +363,15 @@ def create_gateway_app(
     def _enforce_rate_limit(request: Request, limit_per_min: int = 60) -> None:
         now = time.monotonic()
         client_ip = request.client.host if request.client else "unknown"
-        win = rate_windows[client_ip]
+        win = rate_windows.get(client_ip)
+        if win is None:
+            if len(rate_windows) >= max_rate_keys:
+                for key in [k for k, v in rate_windows.items() if not v or now - v[-1] > 60.0]:
+                    rate_windows.pop(key, None)
+                if len(rate_windows) >= max_rate_keys:
+                    raise HTTPException(status_code=429, detail="gateway rate-limit capacity reached")
+            win = deque()
+            rate_windows[client_ip] = win
         while win and now - win[0] > 60.0:
             win.popleft()
         if len(win) >= limit_per_min:
@@ -350,15 +391,16 @@ def create_gateway_app(
                 status_code=503,
                 detail="settlement attester key not configured (CLEARNET_SETTLEMENT_ATTESTER_KEY)",
             )
-        ok_nonce, nonce_err = replay_guard.reserve_batch(problem)
+        ok_nonce, nonce_err = replay_guard.check_batch(problem)
         if not ok_nonce:
             raise HTTPException(status_code=409, detail=nonce_err)
+        wall_now = int(time.time())
         try:
             try:
                 plan = await asyncio.to_thread(flagship.solve, problem)
                 base_plan = await asyncio.to_thread(baseline.solve, problem)
-                ver = verify_plan(problem, plan)
-                base_ver = verify_plan(problem, base_plan)
+                ver = verify_plan(problem, plan, now_ts=wall_now)
+                base_ver = verify_plan(problem, base_plan, now_ts=wall_now)
             except (ValueError, KeyError) as exc:
                 raise HTTPException(status_code=422, detail=f"invalid problem inputs: {exc}") from exc
             if problem.require_intent_signatures and not ver.valid:
@@ -367,17 +409,27 @@ def create_gateway_app(
             cur_usdc = (ver.net_surplus_usdc / USDC_MICRO) if ver.valid else 0.0
 
             bundle: SettlementBundle | None = None
-            if ver.valid and problem.require_intent_signatures:
-                bundle = encode_settle_batch_calldata(
-                    problem,
-                    plan,
-                    adapter_addresses=configured_adapter_addresses or None,
-                    attester_private_key=configured_attester_key,
-                )
-            if ver.valid:
-                replay_guard.commit_reserved(problem, {f.intent_id for f in plan.fills})
-            else:
+            # Reserve and consume signed-intent nonces only after a valid plan exists,
+            # and commit them in the same synchronous step (no await between reserve/commit).
+            ok_reserve, reserve_err = replay_guard.reserve_batch(problem)
+            if not ok_reserve:
+                raise HTTPException(status_code=409, detail=reserve_err)
+            try:
+                if ver.valid and problem.require_intent_signatures:
+                    bundle = encode_settle_batch_calldata(
+                        problem,
+                        plan,
+                        adapter_addresses=configured_adapter_addresses or None,
+                        attester_private_key=configured_attester_key,
+                        now_ts=wall_now,
+                    )
+                if ver.valid:
+                    replay_guard.commit_reserved(problem, {f.intent_id for f in plan.fills})
+                else:
+                    replay_guard.release_reserved(problem)
+            except BaseException:
                 replay_guard.release_reserved(problem)
+                raise
 
             return SolveResponse(
                 plan=plan,
@@ -399,20 +451,42 @@ def create_gateway_app(
                 status_code=503,
                 detail="settlement attester key not configured (CLEARNET_SETTLEMENT_ATTESTER_KEY)",
             )
-        ver = verify_plan(req.problem, req.plan)
+        if req.adapter_addresses:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "per-request adapter_addresses are disabled; configure "
+                    "CLEARNET_SETTLEMENT_ADAPTERS_JSON on the gateway"
+                ),
+            )
+        wall_now = int(time.time())
+        ver = verify_plan(req.problem, req.plan, now_ts=wall_now)
         if not ver.valid:
             raise HTTPException(status_code=422, detail=f"invalid execution plan: {ver.reason}")
+        ok_nonce, nonce_err = replay_guard.check_batch(req.problem)
+        if not ok_nonce:
+            raise HTTPException(status_code=409, detail=nonce_err)
         try:
-            merged_adapters = {
-                **configured_adapter_addresses,
-                **_normalize_adapter_addresses(req.adapter_addresses),
-            }
-            return encode_settle_batch_calldata(
-                req.problem,
-                req.plan,
-                adapter_addresses=merged_adapters or None,
-                attester_private_key=configured_attester_key,
-            )
+            ok_reserve, reserve_err = replay_guard.reserve_batch(req.problem)
+            if not ok_reserve:
+                raise HTTPException(status_code=409, detail=reserve_err)
+            try:
+                bundle = encode_settle_batch_calldata(
+                    req.problem,
+                    req.plan,
+                    adapter_addresses=configured_adapter_addresses or None,
+                    attester_private_key=configured_attester_key,
+                    now_ts=wall_now,
+                )
+                replay_guard.commit_reserved(
+                    req.problem, {f.intent_id for f in req.plan.fills}
+                )
+                return bundle
+            except BaseException:
+                replay_guard.release_reserved(req.problem)
+                raise
+        except HTTPException:
+            raise
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -420,31 +494,34 @@ def create_gateway_app(
     async def demo_round(request: Request) -> dict[str, Any]:
         _enforce_api_key(request)
         _enforce_rate_limit(request, limit_per_min=60)
-        validator = _get_validator()
-        state["round_counter"] += 1
-        idx = state["round_counter"]
-        seed = 2026_1224 + idx * 7919
-        problem = generate_batch(
-            round_id=f"round_{idx:03d}",
-            seed=seed,
-            live_prices=_get_prices(),
-        )
-        telemetry = await validator.run_round(problem, submit_weights=False)
-        cow_plan = CowRingHybridSolver(n_chunks=8).solve(problem)
-        cow_ver = verify_plan(problem, cow_plan)
-        topology = _build_topology_payload(
-            problem=problem,
-            plan=cow_plan,
-            ver=cow_ver,
-            base_usdc=telemetry.baseline_surplus_usdc,
-            miner_names=state["miner_names"],
-        )
-        state["latest_topology"] = topology
-        tel_dict = _enrich_round(telemetry.model_dump())
-        return {"telemetry": tel_dict, "topology": topology}
+        # Serialize expensive demo rounds so concurrent requests cannot interleave
+        # round IDs/seed numbering or append out-of-order telemetry.
+        async with demo_lock:
+            validator = _get_validator()
+            state["round_counter"] += 1
+            idx = state["round_counter"]
+            seed = 2026_1224 + idx * 7919
+            prices = await asyncio.to_thread(_get_prices)
+            problem = generate_batch(
+                round_id=f"round_{idx:03d}",
+                seed=seed,
+                live_prices=prices,
+            )
+            telemetry = await validator.run_round(problem, submit_weights=False)
+            cow_plan = await asyncio.to_thread(CowRingHybridSolver(n_chunks=8).solve, problem)
+            cow_ver = await asyncio.to_thread(verify_plan, problem, cow_plan)
+            topology = _build_topology_payload(
+                problem=problem,
+                plan=cow_plan,
+                ver=cow_ver,
+                base_usdc=telemetry.baseline_surplus_usdc,
+                miner_names=state["miner_names"],
+            )
+            state["latest_topology"] = topology
+            tel_dict = _enrich_round(telemetry.model_dump())
+            return {"telemetry": tel_dict, "topology": topology}
 
-    @app.get("/v1/latest-topology")
-    async def latest_topology() -> dict[str, Any]:
+    def _compute_latest_topology() -> dict[str, Any]:
         if state["latest_topology"] is not None:
             return state["latest_topology"]
         rows = _read_jsonl(t_path, limit=5)
@@ -466,6 +543,11 @@ def create_gateway_app(
         )
         state["latest_topology"] = topology
         return topology
+
+    @app.get("/v1/latest-topology")
+    async def latest_topology() -> dict[str, Any]:
+        # Offload topology reconstruction/pricing so a cold cache read cannot block the event loop.
+        return await asyncio.to_thread(_compute_latest_topology)
 
     @app.get("/v1/testnet-status")
     async def testnet_status() -> dict[str, Any]:
