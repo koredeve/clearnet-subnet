@@ -468,6 +468,13 @@ def verify_online(proof: dict[str, Any], deployment: dict[str, Any], local: dict
     }
 
 
+def _display_path(path: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--proof", type=Path, default=PROOF_PATH)
@@ -481,7 +488,7 @@ def main() -> None:
     local = verify_local(proof, deployment)
 
     report: dict[str, Any] = {
-        "artifact": str(args.proof),
+        "artifact": _display_path(args.proof),
         "local_bundle": {
             "chain_id": int(proof["chain_id"]),
             "network": proof["network"],

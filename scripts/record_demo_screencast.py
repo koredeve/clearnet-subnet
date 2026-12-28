@@ -1,17 +1,36 @@
-"""Record ClearNet's live-action 1920x1080 30fps click-through demo video with cursor + ElevenLabs audio."""
+"""Record ClearNet's 1920x1080 30fps click-through demo video.
+
+Scenes 1-3 and 6 are 1.0x Chrome captures of the local FastAPI gateway + React
+Clearing Floor. Scene 4 is a 1.0x capture of a live PTY session rendered with
+xterm.js: the read-only verification commands really run while recording.
+Scene 5 is a terminal-style replay of actual stdout captured from the remaining
+read-only verification commands (the full 101-test pytest run takes >75s).
+
+Work-dir inputs: live_term_{arb,forge,pytest}.txt (for the Scene 5 replay).
+Voice-dir inputs: el_v5_01.wav .. el_v5_06.wav (defaults to work-dir).
+The xterm.js assets for Scene 4 are fetched from npm (@xterm/xterm@5.5.0) into
+<work-dir>/term_assets/ when missing.
+"""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import base64
+import fcntl
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
+import pty
 import shutil
+import struct
 import subprocess
 import sys
+import tarfile
+import tempfile
+import termios
 import threading
 import time
 from typing import Any
@@ -20,13 +39,15 @@ import urllib.request
 import websockets
 
 REPO = Path(__file__).resolve().parent.parent
-DEFAULT_WORK = Path("/Users/mac/.gemini/antigravity/brain/8de0b9b8-4057-4d84-aa53-bcecab6cd9d2/scratch")
+DEFAULT_WORK = REPO / ".demo_work"
 OUT_REPO = REPO / "data" / "clearnet-demo-v5.mp4"
-OUT_DOWNLOADS = Path.home() / "Downloads" / "clearnet-demo-v5.mp4"
-CHROME_BIN = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 
 W, H = 1920, 1080
 FADE_SEC = 0.45
+TERM_COLS = 184
+TERM_ROWS = 45
+XTERM_VERSION = "5.5.0"
+PTY_PROMPT = "clearnet-subnet % "
 
 CURSOR_BOOTSTRAP_JS = r"""
 (() => {
@@ -161,16 +182,329 @@ CURSOR_BOOTSTRAP_JS = r"""
 """
 
 
-def _build_terminal_html(
-    testnet_txt: str,
-    dual_txt: str,
+def _ensure_xterm_assets(work_dir: Path) -> Path:
+    """Return a dir with xterm.js + xterm.css, fetching them from npm if absent."""
+    assets = work_dir / "term_assets"
+    js_path, css_path = assets / "xterm.js", assets / "xterm.css"
+    if js_path.exists() and css_path.exists():
+        return assets
+    npm = shutil.which("npm")
+    if not npm:
+        raise SystemExit(
+            f"Missing {js_path} / {css_path} and npm is unavailable; install "
+            f"@xterm/xterm@{XTERM_VERSION} and copy lib/xterm.js + css/xterm.css into {assets}"
+        )
+    assets.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        subprocess.run(
+            [npm, "pack", f"@xterm/xterm@{XTERM_VERSION}", "--silent", "--pack-destination", str(tmp_path)],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=str(tmp_path),
+        )
+        tarballs = sorted(tmp_path.glob("*.tgz"))
+        if not tarballs:
+            raise SystemExit("npm pack @xterm/xterm produced no tarball")
+        wanted = {"package/lib/xterm.js": js_path, "package/css/xterm.css": css_path}
+        with tarfile.open(tarballs[0], "r:gz") as tf:
+            for member in tf.getmembers():
+                target = wanted.get(member.name)
+                if target is not None and member.isfile():
+                    extracted = tf.extractfile(member)
+                    if extracted is not None:
+                        target.write_bytes(extracted.read())
+    if not (js_path.exists() and css_path.exists()):
+        raise SystemExit("Failed to provision xterm.js assets from the npm package")
+    return assets
+
+
+def _build_live_terminal_html(ws_port: int) -> str:
+    """Real PTY session page: commands actually execute while recording."""
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>ClearNet Live Terminal Verification</title>
+<link rel="stylesheet" href="/term-assets/xterm.css" />
+<style>
+  * {{ box-sizing: border-box; }}
+  html, body {{
+    margin: 0;
+    width: 1920px;
+    height: 1080px;
+    background: #0D1117;
+    color: #ECE8DF;
+    font-family: Menlo, SFMono-Regular, Consolas, monospace;
+    overflow: hidden;
+  }}
+  .desktop {{
+    width: 100%;
+    height: 100%;
+    padding: 44px 72px;
+    background:
+      radial-gradient(circle at 18% 12%, rgba(56,178,172,0.10), transparent 40%),
+      radial-gradient(circle at 82% 88%, rgba(229,169,59,0.09), transparent 42%),
+      #0D1117;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }}
+  .header-strip {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px 20px;
+    background: #141B24;
+    border: 1px solid #273242;
+    border-radius: 10px;
+    font-size: 16px;
+  }}
+  .header-tag {{ color: #38B2AC; font-weight: 700; letter-spacing: 0.04em; }}
+  .header-sub {{ color: #93A0B0; }}
+  .terminal {{
+    flex: 1;
+    background: #0B0F15;
+    border: 1.5px solid #273242;
+    border-radius: 12px;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.6);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }}
+  .titlebar {{
+    height: 44px;
+    background: #141B24;
+    border-bottom: 1px solid #273242;
+    display: flex;
+    align-items: center;
+    padding: 0 18px;
+    gap: 9px;
+  }}
+  .dot {{ width: 13px; height: 13px; border-radius: 50%; }}
+  .dot.r {{ background: #E05A5A; }}
+  .dot.y {{ background: #E5A93B; }}
+  .dot.g {{ background: #38B2AC; }}
+  .titletext {{
+    margin-left: 14px;
+    color: #93A0B0;
+    font-size: 14px;
+  }}
+  .xterm-wrap {{
+    flex: 1;
+    padding: 20px 26px;
+    overflow: hidden;
+  }}
+  #xterm {{ width: 100%; height: 100%; }}
+  #xterm .xterm-viewport {{ background-color: transparent !important; }}
+</style>
+</head>
+<body>
+<div class="desktop">
+  <div class="header-strip">
+    <span class="header-tag">CLEARNET · LIVE PTY TERMINAL CAPTURE · COMMANDS RUN AT RECORD TIME</span>
+    <span class="header-sub">Bittensor Testnet NetUID 776 · Dual-Validator Consensus · read-only checks</span>
+  </div>
+  <div class="terminal">
+    <div class="titlebar">
+      <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+      <span class="titletext">clearnet-subnet — live PTY session (zsh, xterm.js)</span>
+    </div>
+    <div class="xterm-wrap"><div id="xterm"></div></div>
+  </div>
+</div>
+<script src="/term-assets/xterm.js"></script>
+<script>
+const term = new Terminal({{
+  cols: {TERM_COLS},
+  rows: {TERM_ROWS},
+  cursorBlink: false,
+  scrollback: 2000,
+  fontFamily: 'Menlo, SFMono-Regular, Consolas, "DejaVu Sans Mono", monospace',
+  fontSize: 15,
+  lineHeight: 1.0,
+  theme: {{
+    background: '#0B0F15',
+    foreground: '#ECE8DF',
+    cursor: '#E5A93B',
+    cursorAccent: '#0B0F15',
+    selectionBackground: '#273242',
+    black: '#0D1117',
+    brightBlack: '#5C6773',
+    red: '#E05A5A',
+    green: '#3FB950',
+    yellow: '#E5A93B',
+    blue: '#58A6FF',
+    magenta: '#BC8CFF',
+    cyan: '#38B2AC',
+    white: '#ECE8DF',
+    brightWhite: '#FFFFFF'
+  }}
+}});
+term.open(document.getElementById('xterm'));
+window.__ptyPromptCount = 0;
+window.__ptyReady = false;
+window.__ptyClosed = false;
+let promptTail = '';
+const PROMPT_MARK = {json.dumps(PTY_PROMPT)};
+const ws = new WebSocket('ws://127.0.0.1:{ws_port}');
+window.__ptySend = (text) => {{
+  if (ws.readyState === 1) ws.send(text);
+}};
+ws.onopen = () => {{ window.__ptyReady = true; }};
+ws.onclose = () => {{ window.__ptyClosed = true; }};
+ws.onmessage = (ev) => {{
+  term.write(ev.data);
+  promptTail += ev.data;
+  let idx;
+  while ((idx = promptTail.indexOf(PROMPT_MARK)) >= 0) {{
+    window.__ptyPromptCount += 1;
+    promptTail = promptTail.slice(idx + PROMPT_MARK.length);
+  }}
+  if (promptTail.length > 4096) promptTail = promptTail.slice(-512);
+}};
+term.focus();
+</script>
+</body>
+</html>"""
+
+
+class _PtyBridge:
+    """Local WebSocket -> PTY bridge so Scene 4 runs real commands while recording."""
+
+    def __init__(self, home_dir: Path) -> None:
+        self.home_dir = home_dir
+        self.port: int | None = None
+        self._ready = threading.Event()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._stop: asyncio.Event | None = None
+        self._error: BaseException | None = None
+        self._thread = threading.Thread(target=self._run, name="clearnet-pty-bridge", daemon=True)
+
+    def start(self) -> int:
+        self._thread.start()
+        if not self._ready.wait(timeout=10):
+            raise RuntimeError("PTY websocket bridge did not start")
+        if self._error is not None:
+            raise RuntimeError(f"PTY websocket bridge failed: {self._error}") from self._error
+        assert self.port is not None
+        return self.port
+
+    def stop(self) -> None:
+        loop, stop = self._loop, self._stop
+        if loop is not None and stop is not None:
+            try:
+                loop.call_soon_threadsafe(stop.set)
+            except RuntimeError:
+                pass
+        self._thread.join(timeout=5)
+
+    def _run(self) -> None:
+        try:
+            asyncio.run(self._main())
+        except BaseException as exc:  # surfaced by start()
+            self._error = exc
+            self._ready.set()
+
+    async def _main(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._stop = asyncio.Event()
+        self.home_dir.mkdir(parents=True, exist_ok=True)
+        async with websockets.serve(self._handle, "127.0.0.1", 0, max_size=2**22) as server:
+            self.port = server.sockets[0].getsockname()[1]
+            self._ready.set()
+            await self._stop.wait()
+
+    async def _handle(self, ws: Any) -> None:
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", TERM_ROWS, TERM_COLS, 0, 0))
+        env = {
+            "PATH": f"{REPO / '.venv' / 'bin'}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            "HOME": str(self.home_dir),
+            "TERM": "xterm-256color",
+            "LANG": "en_US.UTF-8",
+            "HISTFILE": "/dev/null",
+        }
+        if Path("/bin/zsh").exists():
+            env["SHELL"] = "/bin/zsh"
+            env["PROMPT"] = "clearnet-subnet %% "
+            argv = ["/bin/zsh", "-f", "-i"]
+        else:
+            env["SHELL"] = "/bin/bash"
+            env["PS1"] = PTY_PROMPT
+            argv = ["/bin/bash", "--noprofile", "--norc", "-i"]
+        proc = subprocess.Popen(
+            argv,
+            stdin=slave, stdout=slave, stderr=slave,
+            cwd=str(REPO), env=env, start_new_session=True, close_fds=True,
+        )
+        os.close(slave)
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+
+        def on_read() -> None:
+            try:
+                data = os.read(master, 65536)
+            except OSError:
+                data = b""
+            queue.put_nowait(data or None)
+
+        loop.add_reader(master, on_read)
+
+        async def pump() -> None:
+            while True:
+                chunk = await queue.get()
+                if chunk is None:
+                    break
+                try:
+                    await ws.send(chunk.decode("utf-8", "replace"))
+                except websockets.ConnectionClosed:
+                    break
+
+        pump_task = asyncio.create_task(pump())
+        try:
+            async for msg in ws:
+                if isinstance(msg, str):
+                    try:
+                        os.write(master, msg.encode("utf-8"))
+                    except OSError:
+                        break
+        except websockets.ConnectionClosed:
+            pass
+        finally:
+            try:
+                loop.remove_reader(master)
+            except Exception:
+                pass
+            pump_task.cancel()
+            try:
+                os.close(master)
+            except OSError:
+                pass
+            try:
+                os.killpg(os.getpgid(proc.pid), 15)
+            except Exception:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
+
+def _build_replay_terminal_html(
     arb_txt: str,
     forge_txt: str,
     pytest_txt: str,
 ) -> str:
     payload = {
-        "testnet": testnet_txt.strip(),
-        "dual": dual_txt.strip(),
         "arb": arb_txt.strip(),
         "tests": (forge_txt.strip() + "\n\n" + pytest_txt.strip()).strip(),
     }
@@ -179,7 +513,7 @@ def _build_terminal_html(
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>ClearNet Terminal Verification</title>
+<title>ClearNet Captured Command Output Replay</title>
 <style>
   * {{ box-sizing: border-box; }}
   html, body {{
@@ -277,13 +611,13 @@ def _build_terminal_html(
 <body>
 <div class="desktop">
   <div class="header-strip">
-    <span class="header-tag">CLEARNET · LIVE ON-CHAIN &amp; TEST VERIFICATION TERMINAL</span>
-    <span class="header-sub">Bittensor Testnet NetUID 776 · Arbitrum Sepolia (421614) · 101 Pytest + 21 Foundry</span>
+    <span class="header-tag">CLEARNET · CAPTURED COMMAND STDOUT · TERMINAL-STYLE REPLAY (NOT A LIVE SESSION)</span>
+    <span class="header-sub">Arbitrum Sepolia (421614) · 101 Pytest + 21 Foundry</span>
   </div>
   <div class="terminal" id="term-box">
     <div class="titlebar">
       <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
-      <span class="titletext">mac@clearnet-subnet — zsh (1920×1080)</span>
+      <span class="titletext">clearnet-subnet — captured stdout replay, not a live session</span>
     </div>
     <div class="screen" id="term-screen"><div class="cmd-line"><span class="prompt">clearnet-subnet %</span> <span class="cmd-text" id="active-cmd"></span><span class="cursor-block"></span></div></div>
   </div>
@@ -434,6 +768,33 @@ class _RecordingSegment:
         )
         await self.snap()
 
+    async def type_pty(self, cmd: str, type_dur: float = 2.0) -> None:
+        """Type into the live xterm.js PTY session; characters travel through the real PTY."""
+        for ch in cmd:
+            await self.cdp.eval_js(f"window.__ptySend({json.dumps(ch)})")
+            await self.snap()
+            await asyncio.sleep(0.008)
+        await self.hold(0.18)
+
+    async def press_enter(self) -> None:
+        await self.cdp.eval_js('window.__ptySend("\\r")')
+        await self.snap()
+
+    async def wait_pty_prompt(self, target_count: int, timeout: float = 25.0) -> None:
+        """Wait for the live shell prompt to come back, recording continuously."""
+        start = time.monotonic()
+        while self.elapsed() < self.target_dur and (time.monotonic() - start) < timeout:
+            count = await self.cdp.eval_js("window.__ptyPromptCount")
+            if isinstance(count, (int, float)) and count >= target_count:
+                await self.snap()
+                return
+            await self.snap()
+            await asyncio.sleep(0.02)
+        raise RuntimeError(
+            f"Live PTY prompt #{target_count} did not return within {timeout:.1f}s "
+            f"(scene target {self.target_dur:.1f}s)"
+        )
+
     async def hold(self, dur: float) -> None:
         end_t = min(self.target_dur, self.elapsed() + dur)
         while self.elapsed() < end_t:
@@ -533,15 +894,17 @@ def _concat_with_xfades(seg_mp4s: list[Path], durations: list[float], out_mp4: P
 
 
 class _DualRootHandler(SimpleHTTPRequestHandler):
-    def __init__(self, *args: Any, dist_dir: str, term_html: Path, **kwargs: Any) -> None:
-        self._term_html = term_html
+    def __init__(self, *args: Any, dist_dir: str, routes: dict[str, tuple[Path, str]], **kwargs: Any) -> None:
+        self._routes = routes
         super().__init__(*args, directory=dist_dir, **kwargs)
 
     def do_GET(self) -> None:  # noqa: N802
-        if self.path.split("?", 1)[0] == "/demo-terminal.html":
-            data = self._term_html.read_bytes()
+        route = self._routes.get(self.path.split("?", 1)[0])
+        if route is not None:
+            path, content_type = route
+            data = path.read_bytes()
             self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -552,7 +915,7 @@ class _DualRootHandler(SimpleHTTPRequestHandler):
         pass
 
 
-async def _record_all(work_dir: Path, voice_dir: Path) -> None:
+async def _record_all(work_dir: Path, voice_dir: Path, out_path: Path, chrome_bin: Path) -> None:
     # Load normalized KELIGHT WAVs
     wavs = [voice_dir / f"el_v5_{i:02d}.wav" for i in range(1, 7)]
     for w in wavs:
@@ -561,18 +924,35 @@ async def _record_all(work_dir: Path, voice_dir: Path) -> None:
     durs = [_ffprobe_duration(w) for w in wavs]
     print("Voiceover durations:", [round(d, 2) for d in durs])
 
-    # Load real captured stdout files for live terminal scenes
-    term_html = work_dir / "demo-terminal.html"
-    term_html.write_text(
-        _build_terminal_html(
-            (work_dir / "live_term_testnet_read.txt").read_text(encoding="utf-8"),
-            (work_dir / "live_term_dual.txt").read_text(encoding="utf-8"),
-            (work_dir / "live_term_arb.txt").read_text(encoding="utf-8"),
-            (work_dir / "live_term_forge.txt").read_text(encoding="utf-8"),
-            (work_dir / "live_term_pytest.txt").read_text(encoding="utf-8"),
+    # Load captured stdout files for the Scene 5 terminal-style replay
+    term_inputs = {
+        "arb": work_dir / "live_term_arb.txt",
+        "forge": work_dir / "live_term_forge.txt",
+        "pytest": work_dir / "live_term_pytest.txt",
+    }
+    for label, path in term_inputs.items():
+        if not path.exists():
+            raise SystemExit(f"Missing captured verification output ({label}): {path}")
+
+    replay_html = work_dir / "demo-terminal-replay.html"
+    replay_html.write_text(
+        _build_replay_terminal_html(
+            term_inputs["arb"].read_text(encoding="utf-8"),
+            term_inputs["forge"].read_text(encoding="utf-8"),
+            term_inputs["pytest"].read_text(encoding="utf-8"),
         ),
         encoding="utf-8",
     )
+
+    xterm_assets = _ensure_xterm_assets(work_dir)
+    pty_bridge = _PtyBridge(work_dir / "pty_home")
+    pty_port = pty_bridge.start()
+    live_html = work_dir / "demo-terminal-live.html"
+    live_html.write_text(_build_live_terminal_html(pty_port), encoding="utf-8")
+
+    dist_dir = REPO / "dashboard" / "dist"
+    if not (dist_dir / "index.html").exists():
+        raise SystemExit(f"Dashboard build missing: {dist_dir / 'index.html'} (run npm run build in dashboard/)")
 
     frames_root = work_dir / "v5_frames"
     if frames_root.exists():
@@ -594,14 +974,20 @@ async def _record_all(work_dir: Path, voice_dir: Path) -> None:
         stderr=subprocess.DEVNULL,
     )
 
-    handler = partial(_DualRootHandler, dist_dir=str(REPO / "dashboard" / "dist"), term_html=term_html)
+    routes = {
+        "/demo-terminal-live.html": (live_html, "text/html; charset=utf-8"),
+        "/demo-terminal-replay.html": (replay_html, "text/html; charset=utf-8"),
+        "/term-assets/xterm.js": (xterm_assets / "xterm.js", "application/javascript; charset=utf-8"),
+        "/term-assets/xterm.css": (xterm_assets / "xterm.css", "text/css; charset=utf-8"),
+    }
+    handler = partial(_DualRootHandler, dist_dir=str(dist_dir), routes=routes)
     httpd = ThreadingHTTPServer(("127.0.0.1", 4173), handler)
     srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     srv_thread.start()
 
     chrome_proc = subprocess.Popen(
         [
-            str(CHROME_BIN),
+            str(chrome_bin),
             "--headless=new",
             "--remote-debugging-port=9222",
             f"--user-data-dir={chrome_profile}",
@@ -618,12 +1004,16 @@ async def _record_all(work_dir: Path, voice_dir: Path) -> None:
 
     try:
         # Wait for gateway + Chrome CDP
+        gateway_ready = False
         for _ in range(40):
             try:
                 urllib.request.urlopen("http://127.0.0.1:8080/v1/testnet-status", timeout=1)
+                gateway_ready = True
                 break
             except Exception:
                 await asyncio.sleep(0.25)
+        if not gateway_ready:
+            raise RuntimeError("Local FastAPI gateway did not become ready on 127.0.0.1:8080")
 
         ws_url = None
         for _ in range(40):
@@ -730,24 +1120,45 @@ async def _record_all(work_dir: Path, voice_dir: Path) -> None:
             seg_mp4s.append(seg3_mp4)
             print("Rendered seg 3")
 
-            # Scene 4: Live Terminal — Testnet NetUID 776 & Dual-Validator Check
-            await nav_and_wait("http://127.0.0.1:4173/demo-terminal.html")
+            # Scene 4: Live PTY terminal — real command execution recorded at 1.0x
+            await nav_and_wait("http://127.0.0.1:4173/demo-terminal-live.html")
+            pty_ready = False
+            for _ in range(60):
+                pty_ready = bool(
+                    await cdp.eval_js(
+                        "window.__ptyReady === true && window.__ptyPromptCount >= 1"
+                    )
+                )
+                if pty_ready:
+                    break
+                await asyncio.sleep(0.1)
+            if not pty_ready:
+                raise RuntimeError("Live PTY terminal did not become ready")
+            await cdp.eval_js(
+                "(() => { const c = document.getElementById('__cn_cursor'); if (c) c.style.display = 'none'; })()"
+            )
             s4 = _RecordingSegment(cdp, frames_root / "seg4", durs[3])
-            await s4.move_cursor(480, 260, dur=0.7)
-            await s4.cdp.eval_js("window.__cnRipple(480, 260)")
-            await s4.hold(0.3)
-            await s4.type_command(".venv/bin/python scripts/verify_live_testnet.py", "testnet", gold=False, type_dur=2.3)
-            await s4.hold(8.2)
-            await s4.type_command(".venv/bin/python scripts/verify_dual_validator_consensus.py", "dual", gold=True, type_dur=2.3)
+            await s4.hold(0.5)
+            await s4.type_pty(".venv/bin/python scripts/verify_live_testnet.py", type_dur=2.0)
+            await s4.press_enter()
+            await s4.wait_pty_prompt(2, timeout=20.0)
+            # Keep at least ~5.5s for typing + running the second command within the scene
+            pause = min(3.0, max(0.3, s4.target_dur - s4.elapsed() - 5.5))
+            await s4.hold(pause)
+            await s4.type_pty(".venv/bin/python scripts/verify_dual_validator_consensus.py", type_dur=2.0)
+            await s4.press_enter()
+            await s4.wait_pty_prompt(3, timeout=20.0)
             await s4.finish_to_target()
             seg4_mp4 = work_dir / "v5_seg_04.mp4"
             s4.render_mp4(wavs[3], seg4_mp4)
             seg_mp4s.append(seg4_mp4)
             print("Rendered seg 4")
 
-            # Scene 5: Live Terminal — Arbitrum Sepolia Settlement & 101 Pytest + 21 Foundry
+            # Scene 5: Terminal-style replay of captured stdout — Arbitrum Sepolia Proof & 101 Pytest + 21 Foundry
+            await nav_and_wait("http://127.0.0.1:4173/demo-terminal-replay.html")
             s5 = _RecordingSegment(cdp, frames_root / "seg5", durs[4])
-            s5.cx, s5.cy = 480, 320
+            s5.cx, s5.cy = 480, 300
+            await cdp.eval_js("window.__cnMoveCursor && window.__cnMoveCursor(480, 300)")
             await s5.hold(0.5)
             await s5.type_command(
                 ".venv/bin/python -B scripts/verify_arbitrum_settlement_proof.py --offline",
@@ -757,10 +1168,10 @@ async def _record_all(work_dir: Path, voice_dir: Path) -> None:
             )
             await s5.hold(8.0)
             await s5.type_command(
-                "(cd contracts && forge test --summary) && pytest -q",
+                "(cd contracts && forge test --summary) && .venv/bin/python -m pytest -q",
                 "tests",
                 gold=False,
-                type_dur=2.2,
+                type_dur=2.4,
             )
             await s5.move_cursor(740, 620, dur=1.4)
             await s5.finish_to_target()
@@ -792,11 +1203,10 @@ async def _record_all(work_dir: Path, voice_dir: Path) -> None:
             seg_mp4s.append(seg6_mp4)
             print("Rendered seg 6")
 
-            OUT_REPO.parent.mkdir(parents=True, exist_ok=True)
-            _concat_with_xfades(seg_mp4s, durs, OUT_REPO)
-            OUT_DOWNLOADS.write_bytes(OUT_REPO.read_bytes())
-            size_mb = OUT_REPO.stat().st_size / (1024 * 1024)
-            print(f"Saved {OUT_REPO} ({size_mb:.2f} MB) and copy in {OUT_DOWNLOADS}")
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            _concat_with_xfades(seg_mp4s, durs, out_path)
+            size_mb = out_path.stat().st_size / (1024 * 1024)
+            print(f"Saved {out_path} ({size_mb:.2f} MB)")
 
     finally:
         for p in (chrome_proc, gw_proc):
@@ -806,16 +1216,44 @@ async def _record_all(work_dir: Path, voice_dir: Path) -> None:
                     p.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     p.kill()
+        pty_bridge.stop()
         httpd.shutdown()
         httpd.server_close()
 
 
+def _find_chrome(explicit: Path | None) -> Path:
+    candidates: list[str | Path | None] = [
+        explicit,
+        os.environ.get("CLEARNET_CHROME_BIN"),
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        shutil.which("google-chrome"),
+        shutil.which("chromium"),
+        shutil.which("chromium-browser"),
+    ]
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return Path(candidate)
+    raise SystemExit("Chrome/Chromium not found; pass --chrome-bin or set CLEARNET_CHROME_BIN")
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Record ClearNet v5 live click-through demo MP4.")
-    parser.add_argument("--work-dir", type=Path, default=DEFAULT_WORK)
-    parser.add_argument("--voice-dir", type=Path, default=DEFAULT_WORK)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--work-dir", type=Path, default=DEFAULT_WORK, help="Directory with captured outputs and working files (default: .demo_work)")
+    parser.add_argument("--voice-dir", type=Path, default=None, help="Directory with el_v5_01.wav..el_v5_06.wav (default: --work-dir)")
+    parser.add_argument("--chrome-bin", type=Path, default=None, help="Chrome/Chromium executable (or set CLEARNET_CHROME_BIN)")
+    parser.add_argument("--output", type=Path, default=OUT_REPO, help="Output MP4 path")
+    parser.add_argument("--downloads-copy", type=Path, default=None, help="Optional extra path to copy the rendered MP4 to")
     args = parser.parse_args()
-    asyncio.run(_record_all(args.work_dir, args.voice_dir))
+    work_dir = args.work_dir.resolve()
+    voice_dir = args.voice_dir.resolve() if args.voice_dir else work_dir
+    out_path = args.output.resolve()
+    chrome_bin = _find_chrome(args.chrome_bin)
+    asyncio.run(_record_all(work_dir, voice_dir, out_path, chrome_bin))
+    if args.downloads_copy:
+        copy_path = args.downloads_copy.resolve()
+        copy_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(out_path, copy_path)
+        print(f"Copied to {copy_path}")
 
 
 if __name__ == "__main__":
