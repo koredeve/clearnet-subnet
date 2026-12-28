@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import argparse
+import os
 from pathlib import Path
+import shutil
 import subprocess
 
 from PIL import Image, ImageDraw, ImageFont
 
 REPO = Path(__file__).resolve().parent.parent
-SCRATCH = Path("/Users/mac/.gemini/antigravity/brain/8de0b9b8-4057-4d84-aa53-bcecab6cd9d2/scratch")
-EDGE_TTS_BIN = Path("/Users/mac/Documents/Projects/portfolio/youtube-automation-engine/.venv/bin/edge-tts")
+DEFAULT_WORK_DIR = Path(os.environ.get("CLEARNET_DEMO_WORK_DIR", REPO / ".demo_work"))
+DEFAULT_EDGE_TTS = os.environ.get("EDGE_TTS_BIN", "")
 OUT_REPO = REPO / "data" / "clearnet-demo-v4.mp4"
-OUT_DOWNLOADS = Path.home() / "Downloads" / "clearnet-demo-v4.mp4"
 
 W, H = 1920, 1080
 FADE_SEC = 0.45
@@ -121,7 +123,7 @@ def make_frame_01_intro(out: Path) -> None:
 
     draw.text(
         (124, 975),
-        "Bittensor SDK v11.3.17  ·  83 Pytest + 21 Foundry Passing  ·  clearnet-subnet.vercel.app",
+        "Bittensor SDK v11.3.17  ·  101 Pytest + 21 Foundry Passing  ·  clearnet-subnet.vercel.app",
         font=_load_font(22, mono=True),
         fill=MUTED,
     )
@@ -166,16 +168,16 @@ def make_frame_04_testnet(out: Path) -> None:
     # Left panel: Benchmark table
     draw.rounded_rectangle([70, 125, 1210, 995], radius=10, fill=SURFACE, outline=BORDER, width=2)
     draw.text((106, 158), "20-ROUND LIVE-PRICE TOURNAMENT  (scripts/run_benchmark.py)", font=_load_font(22, bold=True, mono=True), fill=GOLD)
-    draw.text((106, 198), "Live CoinGecko: WETH=$1,563.23  WBTC=$49,290.00  Avg Baseline=$20,362.82", font=_load_font(18, mono=True), fill=MUTED)
+    draw.text((106, 198), "Live CoinGecko: WETH=$1,589.15  WBTC=$49,532.00  Avg Baseline=$20,362.90", font=_load_font(18, mono=True), fill=MUTED)
 
     rows = [
         ("UID  SOLVER                V/S    EXCESS SURPLUS   COW VOL     WEIGHT", MUTED, True),
         ("----------------------------------------------------------------------", BORDER, False),
-        (" 2   cow_ring_hybrid      20/0      +$6,698.92      $83,071    0.5225", GOLD, True),
-        (" 1   multipool_split      20/0      +$6,600.51           $0    0.3539", TEAL, False),
-        (" 6   sybil_split_copy_a   20/0      +$6,600.51           $0    0.0201*", MUTED, False),
-        (" 7   sybil_split_copy_b   20/0      +$6,600.51           $0    0.1034*", MUTED, False),
-        (" 8   sybil_split_copy_c   20/0      +$6,600.51           $0    0.0000*", MUTED, False),
+        (" 2   cow_ring_hybrid      20/0      +$6,691.59      $83,071    0.5301", GOLD, True),
+        (" 1   multipool_split      20/0      +$6,593.14           $0    0.0743", TEAL, False),
+        (" 6   sybil_split_copy_a   20/0      +$6,593.14           $0    0.0114*", MUTED, False),
+        (" 7   sybil_split_copy_b   20/0      +$6,593.14           $0    0.2230*", MUTED, False),
+        (" 8   sybil_split_copy_c   20/0      +$6,593.14           $0    0.1612*", MUTED, False),
         (" 0   baseline_greedy      20/0          +$0.00           $0    0.0000", MUTED, False),
         (" 3   attack_conservation   0/20         +$0.00           $0    0.0000", CRIMSON, False),
         (" 4   attack_double_spend   1/19         +$0.00           $0    0.0000", CRIMSON, False),
@@ -188,13 +190,13 @@ def make_frame_04_testnet(out: Path) -> None:
 
     draw.text(
         (106, 855),
-        "* UIDs 1,6,7,8 cluster k=4: one cluster-WTA winner per round; aggregate EMA = 0.4775.",
+        "* UIDs 1,6,7,8 cluster k=4: one cluster-WTA winner per round; aggregate EMA = 0.4699.",
         font=_load_font(19, mono=True),
         fill=GOLD,
     )
     draw.text(
         (106, 895),
-        "Subtensor u16 weights: [23194, 34245, 1320, 6776]  sum = 65,535 (1.000000)",
+        "Subtensor u16 weights: [4869, 34742, 748, 14613, 10563]  sum = 65,535 (1.000000)",
         font=_load_font(19, mono=True),
         fill=TEAL,
     )
@@ -289,11 +291,11 @@ def make_frame_05_settlement(out: Path) -> None:
             "Self-funded balance guard protects stranded pre-existing balances",
             "Enforces deadline, cross-multiplied slippage & reentrancy lock",
         ]),
-        ("$ forge test -vvv && pytest -v  (HEAD 6b1eed2)", GOLD, [
+        ("$ forge test -vvv && pytest -v  (main)", GOLD, [
             "ClearNetSettlement.t.sol: 16 passed, 0 failed",
             "AmmAdapters.t.sol: 5 passed, 0 failed (21 total Foundry)",
-            "pytest (incl. EMA absence slash + Anvil deploy): 83 passed",
-            "104 automated tests passing · GitHub Actions CI: GREEN",
+            "pytest (incl. audit hardening + Anvil deploy): 101 passed",
+            "122 automated tests passing · GitHub Actions CI: GREEN",
         ]),
     ]
     ry = 230
@@ -307,8 +309,8 @@ def make_frame_05_settlement(out: Path) -> None:
 
     draw.rounded_rectangle([1025, 745, 1810, 945], radius=8, fill=ELEV, outline=TEAL, width=2)
     draw.text((1055, 775), "VERIFIED AUTOMATED CHECKS", font=_load_font(19, bold=True, mono=True), fill=TEAL)
-    draw.text((1055, 822), "83/83 Pytest · 21/21 Foundry · Vite Build OK", font=_load_font(22, bold=True, mono=True), fill=INK)
-    draw.text((1055, 872), "GitHub Actions CI Green on main (6b1eed2)", font=_load_font(19, mono=True), fill=GOLD)
+    draw.text((1055, 822), "101/101 Pytest · 21/21 Foundry · Vite Build OK", font=_load_font(22, bold=True, mono=True), fill=INK)
+    draw.text((1055, 872), "GitHub Actions CI Green on main", font=_load_font(19, mono=True), fill=GOLD)
 
     img.save(out)
 
@@ -355,15 +357,21 @@ def make_frame_06_gtm(out: Path) -> None:
     img.save(out)
 
 
-def _synth_audio(text: str, stem: Path, out_wav: Path, prebuilt_audio: Path | None = None) -> float:
+def _synth_audio(
+    text: str,
+    stem: Path,
+    out_wav: Path,
+    prebuilt_audio: Path | None = None,
+    edge_tts_bin: Path | None = None,
+) -> float:
     if prebuilt_audio is not None and prebuilt_audio.exists() and prebuilt_audio.stat().st_size > 1024:
         raw_audio = prebuilt_audio
-    elif EDGE_TTS_BIN.exists():
+    elif edge_tts_bin is not None and edge_tts_bin.exists():
         raw_audio = stem.with_suffix(".mp3")
         try:
             subprocess.run(
                 [
-                    str(EDGE_TTS_BIN),
+                    str(edge_tts_bin),
                     "--voice", "en-US-AndrewNeural",
                     "--rate=+3%",
                     "--text", text,
@@ -502,16 +510,59 @@ def _concat_with_xfades(seg_mp4s: list[Path], durations: list[float], out_mp4: P
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def _resolve_edge_tts(explicit: str) -> Path | None:
+    candidate = explicit.strip() or DEFAULT_EDGE_TTS
+    if candidate:
+        p = Path(candidate).expanduser()
+        return p if p.exists() else None
+    found = shutil.which("edge-tts")
+    return Path(found) if found else None
+
+
 def main() -> None:
-    live_shots = [SCRATCH / "shot_live_r1.png", SCRATCH / "shot_live_r2.png", SCRATCH / "shot_live_r3.png"]
-    live_board = SCRATCH / "shot_live_board.png"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--work-dir",
+        default=str(DEFAULT_WORK_DIR),
+        help="Scratch dir containing shot_live_r1/r2/r3.png + shot_live_board.png (default: .demo_work or CLEARNET_DEMO_WORK_DIR)",
+    )
+    parser.add_argument(
+        "--voice-dir",
+        default="",
+        help="Dir with prebuilt ElevenLabs KELIGHT clips el_voice_01.mp3..el_voice_06.mp3 (default: <work-dir>)",
+    )
+    parser.add_argument(
+        "--edge-tts",
+        default="",
+        help="Optional edge-tts binary for fallback narration when a prebuilt clip is missing",
+    )
+    parser.add_argument(
+        "--require-prebuilt-voice",
+        action="store_true",
+        help="Fail instead of silently falling back to local TTS when a prebuilt voice clip is missing",
+    )
+    parser.add_argument("--output", default=str(OUT_REPO))
+    parser.add_argument("--downloads-copy", default="", help="Optional extra path to copy the rendered MP4 to")
+    args = parser.parse_args()
+
+    work_dir = Path(args.work_dir).expanduser()
+    voice_dir = Path(args.voice_dir).expanduser() if args.voice_dir else work_dir
+    edge_tts_bin = _resolve_edge_tts(args.edge_tts)
+    os.environ.setdefault("CLEARNET_DEMO_WORK_DIR", str(work_dir))
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    live_shots = [work_dir / "shot_live_r1.png", work_dir / "shot_live_r2.png", work_dir / "shot_live_r3.png"]
+    live_board = work_dir / "shot_live_board.png"
     for p in [*live_shots, live_board]:
         if not p.exists():
-            raise SystemExit(f"Missing live dashboard screenshot: {p}")
+            raise SystemExit(
+                f"Missing live dashboard screenshot: {p}\n"
+                "Capture the gateway/dashboard screenshots into --work-dir first (see docs/DEMO_SCRIPT.md)."
+            )
 
     live_frames: list[Path] = []
     for idx, src in enumerate(live_shots, start=1):
-        dst = SCRATCH / f"v4_frame_02_r{idx}.png"
+        dst = work_dir / f"v4_frame_02_r{idx}.png"
         make_frame_from_screenshot(
             src,
             dst,
@@ -567,27 +618,46 @@ def main() -> None:
     seg_mp4s: list[Path] = []
     durations: list[float] = []
     for idx, (target, renderer, script_text) in enumerate(scenes, start=1):
-        stem = SCRATCH / f"v4_voice_{idx:02d}"
-        wav_path = SCRATCH / f"v4_voice_{idx:02d}.wav"
-        el_mp3 = SCRATCH / f"el_voice_{idx:02d}.mp3"
-        dur = _synth_audio(script_text, stem, wav_path, prebuilt_audio=el_mp3)
-        seg_path = SCRATCH / f"v4_seg_{idx:02d}.mp4"
+        stem = work_dir / f"v4_voice_{idx:02d}"
+        wav_path = work_dir / f"v4_voice_{idx:02d}.wav"
+        el_mp3 = voice_dir / f"el_voice_{idx:02d}.mp3"
+        has_prebuilt = el_mp3.exists() and el_mp3.stat().st_size > 1024
+        if not has_prebuilt:
+            if args.require_prebuilt_voice:
+                raise SystemExit(f"Missing prebuilt voice clip: {el_mp3}")
+            print(
+                f"[voice] scene {idx}: prebuilt clip not found at {el_mp3}; using local fallback TTS "
+                "(this will NOT reproduce the cloned ElevenLabs KELIGHT voice)."
+            )
+        dur = _synth_audio(
+            script_text,
+            stem,
+            wav_path,
+            prebuilt_audio=el_mp3 if has_prebuilt else None,
+            edge_tts_bin=edge_tts_bin,
+        )
+        seg_path = work_dir / f"v4_seg_{idx:02d}.mp4"
         if isinstance(target, list):
             _render_live_sequence_segment(target, wav_path, dur, seg_path)
         else:
             assert renderer is not None
-            img_path = SCRATCH / target
+            img_path = work_dir / target
             renderer(img_path)
             _render_single_segment(img_path, wav_path, dur, seg_path)
         seg_mp4s.append(seg_path)
         durations.append(dur)
         print(f"Rendered {seg_path.name} ({dur:.2f}s)")
 
-    OUT_REPO.parent.mkdir(parents=True, exist_ok=True)
-    _concat_with_xfades(seg_mp4s, durations, OUT_REPO)
-    OUT_DOWNLOADS.write_bytes(OUT_REPO.read_bytes())
-    size_mb = OUT_REPO.stat().st_size / (1024 * 1024)
-    print(f"Saved {OUT_REPO} ({size_mb:.2f} MB) and copy in {OUT_DOWNLOADS}")
+    out_repo = Path(args.output).expanduser()
+    out_repo.parent.mkdir(parents=True, exist_ok=True)
+    _concat_with_xfades(seg_mp4s, durations, out_repo)
+    size_mb = out_repo.stat().st_size / (1024 * 1024)
+    print(f"Saved {out_repo} ({size_mb:.2f} MB)")
+    if args.downloads_copy:
+        dst = Path(args.downloads_copy).expanduser()
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(out_repo.read_bytes())
+        print(f"Copied to {dst}")
 
 
 if __name__ == "__main__":

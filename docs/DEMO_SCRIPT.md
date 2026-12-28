@@ -1,12 +1,12 @@
 # ClearNet — Demo & Pitch Video Script (v4, ElevenLabs KELIGHT Voice)
 
 **Target:** HackQuest Submission Video (Track 1: Build a Subnet)  
-**Rendered Deliverable:** [`scripts/build_demo_video.py`](../scripts/build_demo_video.py) (`1920x1080`, `30fps`, cloned ElevenLabs **KELIGHT** voice via `eleven_v4`, normalized to `-14 LUFS`, `0.45s` fade transitions).
+**Rendered Deliverable:** [`scripts/build_demo_video.py`](../scripts/build_demo_video.py) (`1920x1080`, `30fps`, cloned ElevenLabs **KELIGHT** voice via `eleven_v4`, normalized to `-14 LUFS`, `0.45s` fade transitions). The released v4 MP4 was rendered from local dashboard screenshots and KELIGHT voice clips (`el_voice_01.mp3`–`el_voice_06.mp3`) that are not committed to the repo; the script takes `--work-dir` and `--voice-dir` for those inputs. Without prebuilt clips it falls back to local TTS and prints a warning (pass `--require-prebuilt-voice` to fail instead), so a fallback render does **not** reproduce the released voice. The v4 release was also rendered before the final audit-hardening test/benchmark refresh; re-render for updated test-count and benchmark cards before publishing a new video version.
 
 ---
 
 ### Scene 1 — The Problem & ClearNet
-*Visual: Title card showing live Testnet `NetUID 776`, applied `SetWeights` (`8735675-0007`), deterministic verifier, live Arbitrum Sepolia `ClearNetSettlement` (`0xc6b85C7e...`), and `83` Pytest + `21` Foundry pass count.*
+*Visual: Title card showing live Testnet `NetUID 776`, applied `SetWeights` (`8735675-0007`), deterministic verifier, live Arbitrum Sepolia `ClearNetSettlement` (`0xc6b85C7e...`), and `101` Pytest + `21` Foundry pass count.*
 > "Hey everyone — if you've ever tried to swap real size across Uniswap V2, V3, and Curve, you know the deal. You either eat heavy slippage, or you rely on a closed solver cartel. So I built ClearNet: an open batch-auction clearing subnet on Bittensor, already live on testnet subnet 776."
 
 ### Scene 2 — Live Clearing Floor in Action (Rounds 21 → 23)
@@ -22,7 +22,7 @@
 > "This isn't just a local demo either. Here's the live terminal check against Bittensor testnet subnet 776. Both miners registered their axons, ran a real HTTP commit-reveal round, and our SetWeights transaction is confirmed applied on-chain with zero pending commits. Plus, two independent validators converge on the exact same weights while blocking unauthenticated callers."
 
 ### Scene 5 — Live Arbitrum Sepolia Settlement & Concrete AMM Adapters
-*Visual: Live Arbitrum Sepolia `ClearNetSettlement` (`0xc6b85C7e...`), `UniswapV3Adapter` (`0xB0D05531...`), attested `settleBatch` swap tx (`0x23098e1f...`, block `341117691`), `UniswapV2Adapter` / `CurveAdapter`, `21/21` Foundry + `83/83` Pytest + green CI.*
+*Visual: Live Arbitrum Sepolia `ClearNetSettlement` (`0xc6b85C7e...`), `UniswapV3Adapter` (`0xB0D05531...`), attested `settleBatch` swap tx (`0x23098e1f...`, block `341117691`), `UniswapV2Adapter` / `CurveAdapter`, `21/21` Foundry + `101/101` Pytest + green CI.*
 > "And we didn't stop at off-chain scoring. We deployed our attested ClearNet Settlement contract and concrete Uniswap V3 adapter live on Arbitrum Sepolia, and executed a real signed batch swap on-chain—verified end to end with EIP-712 signatures, replay protection, and over a hundred passing Python and Foundry tests in CI."
 
 ### Scene 6 — Business Model & Open Links
