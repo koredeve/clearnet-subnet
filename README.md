@@ -4,7 +4,7 @@
 
 **2026 Bittensor Global Hackathon · Track 1: Build a Subnet**<br>
 **Hosted Clearing Floor Dashboard (verified 20-round snapshot):** https://clearnet-subnet.vercel.app<br>
-**Demo & Pitch Video (v4 — Live Walkthrough):** https://github.com/koredeve/clearnet-subnet/releases/tag/v0.4.0-demo-v4<br>
+**Demo & Pitch Video (v5 — Live Click-Through Screen Recording):** https://github.com/koredeve/clearnet-subnet/releases/tag/v0.5.0-demo-v5<br>
 Built natively on **Bittensor SDK v11 (`11.3.17`)**, **FastAPI**, **React/Vite**, and **Solidity `0.8.24` / Foundry** (`101/101` pytest + `21/21` Foundry passing, live on Bittensor Testnet **`NetUID 776`**).
 
 ### Try ClearNet in 30 Seconds
@@ -19,7 +19,7 @@ Built natively on **Bittensor SDK v11 (`11.3.17`)**, **FastAPI**, **React/Vite**
   ```
 - **Verify on-chain Testnet proof (`NetUID 776`):** [Subnet Registration `8733479-6`](https://testnet.taostats.io/extrinsic/8733479-6) · [Applied `SetWeights` `8735675-0007`](https://testnet.taostats.io/extrinsic/8735675-0007) · verify locally with `.venv/bin/python scripts/verify_live_testnet.py --require-applied`
 - **Verify live EVM settlement proof (Arbitrum Sepolia):** [Attested `settleBatch` tx `0x23098e1f…`](https://sepolia.arbiscan.io/tx/0x23098e1f6df32d9e1e045d656cc3dbe7149953a382ab0dbd9b02dc76935b3ea5) · [Settlement contract `0xc6b85C7e…`](https://sepolia.arbiscan.io/address/0xc6b85C7e163409D5148740896c32BBEa6D31B176) · [`data/arbitrum_sepolia_settlement_proof.json`](data/arbitrum_sepolia_settlement_proof.json) · verify locally with `.venv/bin/python scripts/verify_arbitrum_settlement_proof.py --offline` (drop `--offline` to re-check RPC receipts and historical balances)
-- **Watch the walkthrough:** [Demo & Pitch Video v4 (`v0.4.0-demo-v4`)](https://github.com/koredeve/clearnet-subnet/releases/tag/v0.4.0-demo-v4)
+- **Watch the live-recorded click-through walkthrough:** [Demo & Pitch Video v5 (`v0.5.0-demo-v5`)](https://github.com/koredeve/clearnet-subnet/releases/tag/v0.5.0-demo-v5)
 
 ### Hackathon Submission Checklist (Track 1 — Build a Subnet)
 
@@ -27,7 +27,7 @@ Built natively on **Bittensor SDK v11 (`11.3.17`)**, **FastAPI**, **React/Vite**
 |---|---|
 | **Project overview & track** | ClearNet — an open batch-auction clearing market for on-chain swaps across Uniswap V2, Uniswap V3, Curve, and peer-to-peer CoW rings; **Track 1: Build a Subnet**. |
 | **GitHub repo & working prototype** | This public [MIT-licensed](LICENSE) repository, the [hosted verified-snapshot dashboard](https://clearnet-subnet.vercel.app), FastAPI gateway, miners/validators, deterministic verifier, and Foundry settlement contracts. Quickstart below; tests `101/101` pytest + `21/21` Foundry. |
-| **Demo video** | [v4 live walkthrough](https://github.com/koredeve/clearnet-subnet/releases/tag/v0.4.0-demo-v4) and [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md). |
+| **Demo video** | [v5 live click-through screencast](https://github.com/koredeve/clearnet-subnet/releases/tag/v0.5.0-demo-v5) ([recorder script](scripts/record_demo_screencast.py) & [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md)). |
 | **Testnet deployment** | Bittensor Testnet (`test`) **NetUID `776`** — active subnet with 1 hosted validator + 2 public hosted miner neurons and on-chain `ServeAxon` announcements; applied `SetWeights` [`8735675-0007`](https://testnet.taostats.io/extrinsic/8735675-0007), verified by `scripts/verify_live_testnet.py --require-applied`. Receipts: [`data/testnet_deployment.json`](data/testnet_deployment.json), [`data/testnet_live_proof.json`](data/testnet_live_proof.json), [`data/testnet_live_http_proof.json`](data/testnet_live_http_proof.json). |
 | **Short pitch** | [`docs/GTM_PITCH.md`](docs/GTM_PITCH.md) — problem, target customers, surplus-share revenue model, Bittensor rationale, and 90-day mainnet roadmap. |
 | **Additional live proof** | Arbitrum Sepolia settlement deployment + real attested `settleBatch` swap: [`docs/SETTLEMENT_PROOF.md`](docs/SETTLEMENT_PROOF.md) and [`data/arbitrum_sepolia_settlement_proof.json`](data/arbitrum_sepolia_settlement_proof.json). |
