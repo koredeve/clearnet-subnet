@@ -60,12 +60,17 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B scripts/verify_arbitrum_settlement
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B scripts/verify_arbitrum_settlement_proof.py
 ```
 
+**Online RPC requirement (checked `2026-12-30`):** offline bundle/signature verification passes, but full online verification currently needs an archive-capable RPC. The recorded default endpoint no longer serves the historical state required for the ERC-20 balance `eth_call`s at blocks `341117690`, `341117691`, and `341117731` (`historical state ... is not available`).
+
 No private keys or mnemonics are stored in the proof, deployment record, config, or this document. The ephemeral intent-user key used for the live swap was kept outside the repository; the small USDC balance left with that user is testnet dust and is not recoverable from repository artifacts.
 
 ## Honest Caveats
 
 - **Testnet, single settlement:** This demonstrates the deployed Solidity contracts, ABI encoding, EIP-712 attestation path and a real Uniswap V3 swap on a public testnet. It is not mainnet evidence, a multi-intent batch, or a durable production service.
 - **Deployer and attester are the same EOA:** The live proof demonstrates the attester authorization path, but not separation between contract ownership and validator/attester signing authority. Production should use a distinct owner/deployer and attester (and ideally multisig/governance ownership).
+- **Attester approval is not round-winner proof:** `settleBatch` accepts an owner-appointed attester signature over the exact batch. That proves the attester approved the batch; it does not by itself prove the batch was the deterministic verifier's winning Bittensor round plan. Production should tie attestation to the validator set or threshold signatures rather than one operator key.
+- **Full surplus delivery was not atomic in this proof:** The attested swap/fill (`2.428752 USDC`) was atomic inside `settleBatch`, but the remaining `0.049567 USDC` surplus was swept afterwards in a separate owner-only `rescueToken` transaction (`0x98f6aff3…b29e2`). If the owner does not rescue, the fill remains with the user but the surplus stays in settlement.
+- **Online RPC dependency:** Full online re-verification currently needs an archive-capable RPC because the recorded default endpoint no longer serves the required historical state; the offline bundle verifier remains self-contained and passing.
 - **Only V3 is live-deployed:** `UniswapV2Adapter` and `CurveAdapter` have the same code-level coverage through the 21 Foundry tests (including atomic settlement through all three adapters) and the local Anvil deployment test, but no public testnet deployment/transaction is claimed for them yet.
 - **No always-on production orderflow:** Gateway hosting, persistent public miner endpoints, mainnet pool indexing and independent live-validator consensus remain rollout work; the Bittensor proof artifacts cover the recorded Testnet rounds.
 

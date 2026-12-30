@@ -6,8 +6,8 @@ DeFi volume has fragmented across Uniswap V2, concentrated-liquidity V3 tick ban
 ## The Solution: Solver-as-a-Subnet on Bittensor
 **ClearNet** opens solver competition to anyone worldwide with a Python process and a Bittensor hotkey:
 - Wallets, DEX aggregators, and intent protocols send clearing batches to ClearNet's gateway (`POST /v1/solve`; EIP-712 user intent verification, attester-authorized `ClearNetSettlement` escrow, persisted nonce replay protection, and concrete Uniswap V2/V3/Curve AMM adapters with a Foundry deployment script are implemented). A live **Arbitrum Sepolia** testnet deployment executed a real attested `settleBatch` swap ([settlement proof](SETTLEMENT_PROOF.md)); mainnet deployment, independent owner/attester separation, and live V2/Curve pool registrations remain rollout items.
-- Bittensor miners compete inside a cryptographically sealed commit-reveal window (1–5s) to maximize **verified net surplus** using CoW peer-to-peer netting + V2/V3/Curve split routing.
-- Objective per-intent conservation verification eliminates LLM subjectivity and blocks fake quotes, closed-cycle wrapper attacks, and pool-split Sybil clones against honest competitors.
+- Bittensor miners compete inside a cryptographically sealed commit-reveal window (1–5s) to maximize **validator-verified modelled net surplus** using CoW peer-to-peer netting + V2/V3/Curve split routing; live mainnet pool-state ingestion remains roadmap work.
+- Objective per-intent conservation verification eliminates LLM subjectivity and blocks fake quotes, closed-cycle wrapper attacks, and in-round near-equivalent Sybil clones against honest competitors; across-round cluster operator-share and connected-component residuals are documented in the incentive spec.
 
 ## Commercial Revenue Model (Sustainability Beyond Emissions)
 1. **Surplus-Share Fee Capture (Primary):** Charge partner wallets/aggregators **10–20% of positive excess surplus** delivered above their single-hop baseline quote (aligned incentives: zero fee if ClearNet doesn't beat the baseline).
